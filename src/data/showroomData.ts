@@ -302,7 +302,13 @@ export const WORKSHOP_PHOTOS: WorkshopPhoto[] = [
   {
     id: 'diagnostico',
     title: 'Diagnóstico Computadorizado',
-    subtitle: 'Box dedicado para inspeção técnica e acabamento.',
+    subtitle: 'Leitura eletrônica avançada com scanner e osciloscópio automotivo.',
+    src: '/assets/oficina-diagnostico.jpg',
+  },
+  {
+    id: 'cabine-pintura',
+    title: 'Cabine de Pintura & Estufa Pressurizada',
+    subtitle: 'Ambiente climatizado com filtragem e secagem controlada de alta precisão.',
     src: '/assets/oficina-4.jpg',
   },
   {

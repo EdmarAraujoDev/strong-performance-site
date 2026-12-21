@@ -56,15 +56,13 @@ export function WorkshopView({ onLightboxChange }: WorkshopViewProps) {
         </p>
       </div>
 
-      {/* Bento Grid: 4 fotos com loading="lazy" e zoom suave no hover */}
+      {/* Bento Grid: 5 fotos com loading="lazy" e zoom suave no hover */}
       <div className="mt-7 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-12 lg:grid-rows-2">
         {WORKSHOP_PHOTOS.map((photo, index) => {
           const gridSpanClass =
             index === 0
               ? 'sm:col-span-2 lg:col-span-6 lg:row-span-2 min-h-[240px] lg:min-h-[380px]'
-              : index === 1
-                ? 'lg:col-span-6 min-h-[180px]'
-                : 'lg:col-span-3 min-h-[180px]';
+              : 'lg:col-span-3 min-h-[180px]';
 
           return (
             <button
