@@ -79,6 +79,7 @@ export function ContactView() {
                       href="https://www.instagram.com/centroautomotivo_strong/"
                       target="_blank"
                       rel="noopener noreferrer"
+                      aria-label="Instagram oficial @centroautomotivo_strong da Strong Performance"
                       className="mt-1 inline-block text-sm font-medium text-[#5C6470] hover:text-[#FF6B00] transition-colors break-all"
                     >
                       @centroautomotivo_strong
@@ -111,6 +112,7 @@ export function ContactView() {
               href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
+              aria-label="Agendar revisão pelo WhatsApp da Strong Performance"
               className="mt-1 flex items-center justify-center gap-2.5 rounded-xl bg-[#16A34A] px-6 py-4 text-xs sm:text-sm font-bold tracking-[0.08em] text-white shadow-[0_8px_20px_rgba(22,163,74,0.22)] transition-all hover:bg-[#15803D]"
             >
               <MessageCircle className="h-5 w-5" />

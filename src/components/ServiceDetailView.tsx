@@ -102,6 +102,9 @@ export function ServiceDetailView({ data }: ServiceDetailViewProps) {
               <img
                 src={data.imageSrc}
                 alt={data.imageAlt}
+                width={680}
+                height={425}
+                decoding="async"
                 className={`w-full h-auto object-contain select-none ${
                   data.framedImage
                     ? 'aspect-[16/10] object-cover'

@@ -75,8 +75,11 @@ export function WorkshopView({ onLightboxChange }: WorkshopViewProps) {
             >
               <img
                 src={photo.src}
-                alt={photo.title}
+                alt={`${photo.title} — Strong Performance Centro Automotivo na Ilha do Governador`}
+                width={800}
+                height={533}
                 loading="lazy"
+                decoding="async"
                 className="h-full w-full object-cover transition-transform duration-500 ease-out group-hover:scale-105"
               />
               <div

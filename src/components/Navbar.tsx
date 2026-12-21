@@ -41,7 +41,10 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
             {!logoError ? (
               <img
                 src="/assets/logo.png"
-                alt="Strong Performance Centro Automotivo"
+                alt="Strong Performance Centro Automotivo — Oficina Especializada na Ilha do Governador"
+                width={176}
+                height={34}
+                decoding="async"
                 onError={() => setLogoError(true)}
                 className="h-[26px] md:h-[34px] w-auto object-contain"
               />
@@ -104,6 +107,7 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
               href={WHATSAPP_URL}
               target="_blank"
               rel="noopener noreferrer"
+              aria-label="Agendar revisão pelo WhatsApp da Strong Performance"
               className="hidden sm:inline-flex items-center justify-center rounded-lg bg-[#111317] px-5 py-2.5 text-[11px] font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#FF6B00]"
             >
               AGENDAR REVISÃO
@@ -152,6 +156,7 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
                 href={WHATSAPP_URL}
                 target="_blank"
                 rel="noopener noreferrer"
+                aria-label="Agendar revisão no WhatsApp da Strong Performance"
                 className="flex w-full items-center justify-center rounded-lg bg-[#FF6B00] px-4 py-3 text-xs font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#e05e00]"
               >
                 AGENDAR REVISÃO NO WHATSAPP

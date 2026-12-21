@@ -8,21 +8,86 @@ export type TabId =
 
 export interface NavTab {
   id: TabId;
+  path: string;
   label: string;
   shortLabel: string;
   indexLabel: string;
+  seoTitle: string;
+  seoDescription: string;
 }
+
+export const SITE_ORIGIN = 'https://www.strongperformance.com.br';
 
 export const WHATSAPP_URL =
   'https://wa.me/5521979985459?text=Ol%C3%A1%2C%20gostaria%20de%20agendar%20uma%20revis%C3%A3o%20na%20Strong%20Performance.';
 
 export const NAV_TABS: NavTab[] = [
-  { id: 'inicio', label: 'INÍCIO', shortLabel: 'INÍCIO', indexLabel: '01' },
-  { id: 'motor', label: 'MOTOR', shortLabel: 'MOTOR', indexLabel: '02' },
-  { id: 'suspensao', label: 'SUSPENSÃO', shortLabel: 'SUSPENSÃO', indexLabel: '03' },
-  { id: 'eletrica', label: 'ELÉTRICA', shortLabel: 'ELÉTRICA', indexLabel: '04' },
-  { id: 'oficina', label: 'OFICINA', shortLabel: 'OFICINA', indexLabel: '05' },
-  { id: 'contato', label: 'CONTATO', shortLabel: 'CONTATO', indexLabel: '06' },
+  {
+    id: 'inicio',
+    path: '/',
+    label: 'INÍCIO',
+    shortLabel: 'INÍCIO',
+    indexLabel: '01',
+    seoTitle:
+      'Strong Performance Centro Automotivo | Mecânica Especializada na Ilha do Governador, RJ',
+    seoDescription:
+      'Oficina mecânica especializada em motor, suspensão, elétrica automotiva, diagnóstico scanner e revisão preventiva nos Bancários, Ilha do Governador — RJ. Agende pelo WhatsApp.',
+  },
+  {
+    id: 'motor',
+    path: '/motor',
+    label: 'MOTOR',
+    shortLabel: 'MOTOR',
+    indexLabel: '02',
+    seoTitle:
+      'Retífica e Manutenção de Motor na Ilha do Governador | Strong Performance',
+    seoDescription:
+      'Retífica completa, cabeçote, válvulas, injeção eletrônica, troca de correia e revisão de motor na Ilha do Governador, RJ. Precisão de fábrica na Strong Performance.',
+  },
+  {
+    id: 'suspensao',
+    path: '/suspensao',
+    label: 'SUSPENSÃO',
+    shortLabel: 'SUSPENSÃO',
+    indexLabel: '03',
+    seoTitle:
+      'Suspensão, Amortecedores e Alinhamento 3D na Ilha do Governador | Strong Performance',
+    seoDescription:
+      'Manutenção de suspensão automotiva, amortecedores, molas, braço de controle, barra estabilizadora e alinhamento 3D nos Bancários, Ilha do Governador — RJ.',
+  },
+  {
+    id: 'eletrica',
+    path: '/eletrica',
+    label: 'ELÉTRICA',
+    shortLabel: 'ELÉTRICA',
+    indexLabel: '04',
+    seoTitle:
+      'Elétrica Automotiva e Diagnóstico Scanner na Ilha do Governador | Strong Performance',
+    seoDescription:
+      'Diagnóstico computadorizado por scanner, módulos ECU e BCM, rede CAN-BUS, painel digital, bateria AGM e iluminação LED na Ilha do Governador, RJ.',
+  },
+  {
+    id: 'oficina',
+    path: '/oficina',
+    label: 'OFICINA',
+    shortLabel: 'OFICINA',
+    indexLabel: '05',
+    seoTitle:
+      'Estrutura da Oficina Mecânica na Ilha do Governador | Strong Performance',
+    seoDescription:
+      'Conheça a estrutura da Strong Performance Centro Automotivo nos Bancários, Ilha do Governador: boxes equipados, elevadores e diagnóstico computadorizado.',
+  },
+  {
+    id: 'contato',
+    path: '/contato',
+    label: 'CONTATO',
+    shortLabel: 'CONTATO',
+    indexLabel: '06',
+    seoTitle:
+      'Contato e Agendamento na Ilha do Governador, RJ | Strong Performance',
+    seoDescription:
+      'Agende sua revisão na Strong Performance: Rua Costa Dória, 43 — Bancários, Ilha do Governador, RJ. Telefone e WhatsApp (21) 97998-5459.',
+  },
 ];
 
 export interface HotspotItem {
