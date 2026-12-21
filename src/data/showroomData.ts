@@ -306,9 +306,9 @@ export const WORKSHOP_PHOTOS: WorkshopPhoto[] = [
     src: '/assets/oficina-4.jpg',
   },
   {
-    id: 'area-motor',
-    title: 'Área de Motor & Transmissão',
-    subtitle: 'Ambiente isolado e organizado para serviços de alta precisão.',
+    id: 'lavagem-detalhamento',
+    title: 'Lavagem e Detalhamento Técnico',
+    subtitle: 'Box isolado para lavagem técnica e detalhamento automotivo.',
     src: '/assets/oficina-1.jpg',
   },
   {
