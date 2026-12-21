@@ -16,6 +16,7 @@ export function ShowroomNav({
   const currentIndex = NAV_TABS.findIndex((t) => t.id === activeTab);
   const prevTab = NAV_TABS[(currentIndex - 1 + NAV_TABS.length) % NAV_TABS.length];
   const nextTab = NAV_TABS[(currentIndex + 1) % NAV_TABS.length];
+  const currentTab = NAV_TABS[currentIndex];
 
   useEffect(() => {
     if (disableKeyboard) return;
@@ -40,7 +41,7 @@ export function ShowroomNav({
 
   return (
     <>
-      {/* Seta Esquerda (Desktop / Tablet largo) */}
+      {/* Setas Laterais Desktop */}
       <button
         type="button"
         onClick={() => onSelectTab(prevTab.id)}
@@ -55,7 +56,6 @@ export function ShowroomNav({
         </span>
       </button>
 
-      {/* Seta Direita (Desktop / Tablet largo) */}
       <button
         type="button"
         onClick={() => onSelectTab(nextTab.id)}
@@ -70,18 +70,9 @@ export function ShowroomNav({
         </span>
       </button>
 
-      {/* Indicador discreto de progresso na base (com setas integradas no mobile) */}
-      <div className="fixed bottom-3 sm:bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 pointer-events-auto">
-        <div className="flex items-center gap-2.5 sm:gap-3 rounded-full bg-white/95 border border-[#E4E7EC] px-2.5 sm:px-4 py-1.5 shadow-sm">
-          <button
-            type="button"
-            onClick={() => onSelectTab(prevTab.id)}
-            aria-label={`Voltar para ${prevTab.label}`}
-            className="flex md:hidden h-6 w-6 items-center justify-center rounded-full text-[#111317] hover:bg-[#F7F8FA] hover:text-[#FF6B00] cursor-pointer"
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
-
+      {/* Indicador discreto Desktop na base */}
+      <div className="hidden md:flex fixed bottom-4 left-1/2 -translate-x-1/2 z-30 flex-col items-center gap-1.5">
+        <div className="flex items-center gap-3 rounded-full bg-white/95 border border-[#E4E7EC] px-4 py-1.5 shadow-sm">
           <div className="flex items-center gap-1.5">
             {NAV_TABS.map((tab) => {
               const isActive = tab.id === activeTab;
@@ -101,17 +92,65 @@ export function ShowroomNav({
             })}
           </div>
           <span className="text-[11px] font-semibold tracking-[0.1em] text-[#111317] tabular-nums">
-            {NAV_TABS[currentIndex].indexLabel}{' '}
+            {currentTab.indexLabel}{' '}
             <span className="text-[#5C6470]">/ 0{NAV_TABS.length}</span>
+            <span className="mx-1.5 text-[#D0D5DD]">•</span>
+            <span className="text-[#5C6470]">ESTÚDIO AUTOMOTIVO ESPECIALIZADO</span>
           </span>
+        </div>
+      </div>
 
+      {/* Barra de Navegação Mobile estilo referência */}
+      <div className="md:hidden fixed bottom-3 left-3 right-3 z-30 flex flex-col items-center gap-2 pointer-events-none">
+        {activeTab === 'inicio' && (
+          <div className="rounded-full border border-[#E4E7EC] bg-white/95 px-3.5 py-1 text-[10px] font-bold tracking-[0.06em] text-[#111317] shadow-sm">
+            👉 TOQUE NAS SETAS PARA NAVEGAR
+          </div>
+        )}
+
+        <div className="pointer-events-auto flex w-full max-w-[400px] items-center justify-between gap-2 rounded-full border border-[#E4E7EC] bg-white/95 p-1.5 shadow-[0_8px_24px_rgba(17,19,23,0.1)]">
+          {/* Botão VOLTAR */}
+          <button
+            type="button"
+            onClick={() => onSelectTab(prevTab.id)}
+            aria-label={`Voltar para ${prevTab.label}`}
+            className="flex items-center justify-center gap-1 rounded-full border-[1.5px] border-[#FF6B00] bg-white px-3.5 py-2 text-[11px] font-extrabold tracking-[0.06em] text-[#111317] active:scale-95 transition-transform cursor-pointer"
+          >
+            <span className="text-[10px]">◀</span>
+            <span>VOLTAR</span>
+          </button>
+
+          {/* Centro: 01 / 06 • INÍCIO + dots */}
+          <div className="flex flex-col items-center justify-center px-1">
+            <div className="rounded-full bg-[#F2F4F7] px-2.5 py-0.5 text-[10px] font-bold tracking-[0.06em] text-[#111317] tabular-nums">
+              {currentTab.indexLabel} / 0{NAV_TABS.length} • {currentTab.shortLabel}
+            </div>
+            <div className="mt-1 flex items-center gap-1">
+              {NAV_TABS.map((tab) => (
+                <span
+                  key={tab.id}
+                  className={`h-1 rounded-full transition-all ${
+                    tab.id === activeTab ? 'w-3 bg-[#FF6B00]' : 'w-1 bg-[#D0D5DD]'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Botão AVANÇAR */}
           <button
             type="button"
             onClick={() => onSelectTab(nextTab.id)}
             aria-label={`Avançar para ${nextTab.label}`}
-            className="flex md:hidden h-6 w-6 items-center justify-center rounded-full text-[#111317] hover:bg-[#F7F8FA] hover:text-[#FF6B00] cursor-pointer"
+            className="flex flex-col items-center justify-center rounded-full bg-[#FF6B00] px-4 py-1.5 text-white shadow-[0_4px_12px_rgba(255,107,0,0.3)] active:scale-95 transition-transform cursor-pointer"
           >
-            <ChevronRight className="h-4 w-4" />
+            <span className="flex items-center gap-1 text-[11px] font-extrabold leading-tight tracking-[0.06em]">
+              <span>AVANÇAR</span>
+              <span className="text-[10px]">▶</span>
+            </span>
+            <span className="text-[8.5px] font-semibold tracking-[0.08em] text-white/90">
+              VER {nextTab.shortLabel}
+            </span>
           </button>
         </div>
       </div>

@@ -379,14 +379,15 @@ export function Hero3DView() {
       </div>
 
       {/* Legenda discreta abaixo do carro */}
-      <div className="relative z-20 -mt-2 flex flex-col items-center gap-1.5 text-center">
-        <p className="text-xs sm:text-[13px] font-medium text-[#5C6470]">
-          Arraste para girar em 360°
-        </p>
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.08em] text-[#5C6470]/80">
-          <RotateCw className="h-3.5 w-3.5 text-[#FF6B00]" />
+      <div className="relative z-20 -mt-2 flex flex-col items-center gap-1 text-center">
+        <div className="flex items-center gap-1.5 text-xs font-bold tracking-[0.08em] text-[#5C6470]">
+          <RotateCw className="h-4 w-4 text-[#FF6B00]" />
           <span>360°</span>
         </div>
+        <p className="text-xs sm:text-[13px] font-medium text-[#5C6470]">
+          <span className="md:hidden">Toque e arraste para girar 360°</span>
+          <span className="hidden md:inline">Arraste para girar em 360°</span>
+        </p>
       </div>
     </section>
   );
