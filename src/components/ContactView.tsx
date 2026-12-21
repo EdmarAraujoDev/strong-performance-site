@@ -123,8 +123,8 @@ export function ContactView() {
           {/* Coluna Direita: Mapa integrado */}
           <div className="lg:col-span-6 min-h-[320px] lg:min-h-[420px] rounded-2xl border border-[#E4E7EC] bg-white p-2 shadow-[0_8px_24px_rgba(17,19,23,0.06)]">
             <iframe
-              src="https://www.google.com/maps/embed?pb=!1m18!1m12!1m3!1d917.5!2d-43.2160!3d-22.8080!2m3!1f0!2f0!3f0!3m2!1i1024!2i768!4f13.1!3m3!1m2!1s0x0%3A0x0!2zMjLCsDQ4JzI4LjgiUyA0M8KwMTInNTcuNiJX!5e0!3m2!1spt-BR!2sbr!4v1700000000000!5m2!1spt-BR!2sbr"
-              title="Localização Strong Performance - Rua Costa Dória, 43"
+              src="https://maps.google.com/maps?q=Rua%20Costa%20D%C3%B3ria%2C%2043%20-%20Banc%C3%A1rios%2C%20Ilha%20do%20Governador%2C%20Rio%20de%20Janeiro%20-%20RJ%2C%2021910-170&t=&z=17&ie=UTF8&iwloc=&output=embed"
+              title="Localização Strong Performance - Rua Costa Dória, 43 — Bancários, Ilha do Governador"
               loading="lazy"
               referrerPolicy="no-referrer-when-downgrade"
               className="w-full h-full min-h-[304px] border-0 rounded-2xl"
