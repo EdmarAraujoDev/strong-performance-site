@@ -68,3 +68,16 @@
 .hotspot-ring {
   animation: hotspotPulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
+
+@keyframes scanSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(750%);
+  }
+}
+
+.animate-scan-sweep {
+  animation: scanSweep 1.35s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}

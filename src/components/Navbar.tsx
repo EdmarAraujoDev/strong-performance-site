@@ -1,13 +1,20 @@
 import { useState } from 'react';
-import { Menu, X } from 'lucide-react';
-import { NAV_TABS, TabId, WHATSAPP_URL } from '../data/showroomData';
+import { Menu, Search, X } from 'lucide-react';
+import { NAV_TABS, TabId } from '../data/showroomData';
 
 interface NavbarProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
+  onOpenSearch: () => void;
+  onOpenBooking: () => void;
 }
 
-export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
+export function Navbar({
+  activeTab,
+  onSelectTab,
+  onOpenSearch,
+  onOpenBooking,
+}: NavbarProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [logoError, setLogoError] = useState(false);
 
@@ -30,7 +37,7 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
         aria-label="Navegação principal"
         className="bg-white border-b border-[#E4E7EC] shadow-[0_1px_3px_rgba(17,19,23,0.03)]"
       >
-        <div className="mx-auto flex h-16 md:h-[72px] max-w-[1440px] items-center justify-between px-4 sm:px-6 lg:px-10">
+        <div className="mx-auto flex h-[64px] md:h-[76px] max-w-[1440px] items-center justify-between px-4 sm:px-6 lg:px-10">
           {/* Esquerda: Logo oficial + Oficina Especializada */}
           <button
             type="button"
@@ -42,11 +49,11 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
               <img
                 src="/assets/logo.png"
                 alt="Strong Performance Centro Automotivo — Oficina Especializada na Ilha do Governador"
-                width={176}
-                height={34}
+                width={210}
+                height={42}
                 decoding="async"
                 onError={() => setLogoError(true)}
-                className="h-[26px] md:h-[34px] w-auto object-contain"
+                className="h-[32px] md:h-[42px] w-auto object-contain"
               />
             ) : (
               <div className="flex items-center gap-2.5 select-none">
@@ -65,7 +72,7 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
                 </div>
               </div>
             )}
-            <span className="mt-0.5 text-[8.5px] md:text-[9.5px] font-semibold tracking-[0.22em] text-[#5C6470] uppercase">
+            <span className="mt-0.5 text-[8px] md:text-[9px] font-semibold tracking-[0.22em] text-[#5C6470] uppercase">
               OFICINA ESPECIALIZADA
             </span>
           </button>
@@ -101,17 +108,29 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
             })}
           </ul>
 
-          {/* Direita: CTA + Hamburger Mobile */}
-          <div className="flex items-center gap-3">
-            <a
-              href={WHATSAPP_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Agendar revisão pelo WhatsApp da Strong Performance"
-              className="hidden sm:inline-flex items-center justify-center rounded-lg bg-[#111317] px-5 py-2.5 text-[11px] font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#FF6B00]"
+          {/* Direita: Busca rápida (Ctrl + K) + CTA Agendar Revisão + Hamburger Mobile */}
+          <div className="flex items-center gap-2 sm:gap-3">
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              aria-label="Busca rápida de serviços (Ctrl + K)"
+              title="Busca rápida (Ctrl + K)"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#E4E7EC] bg-[#F7F8FA] px-2.5 py-2 text-[#5C6470] transition-colors hover:border-[#FF6B00] hover:text-[#111317] cursor-pointer"
+            >
+              <Search className="h-4 w-4" />
+              <span className="hidden xl:inline text-[10px] font-semibold tracking-[0.06em] text-[#5C6470]">
+                Ctrl+K
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenBooking}
+              aria-label="Abrir pré-agendamento de revisão"
+              className="hidden sm:inline-flex items-center justify-center rounded-lg bg-[#111317] px-5 py-2.5 text-[11px] font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#FF6B00] cursor-pointer"
             >
               AGENDAR REVISÃO
-            </a>
+            </button>
 
             <button
               type="button"
@@ -152,15 +171,16 @@ export function Navbar({ activeTab, onSelectTab }: NavbarProps) {
               })}
             </ul>
             <div className="mt-3 pt-3 border-t border-[#E4E7EC]">
-              <a
-                href={WHATSAPP_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="Agendar revisão no WhatsApp da Strong Performance"
-                className="flex w-full items-center justify-center rounded-lg bg-[#FF6B00] px-4 py-3 text-xs font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#e05e00]"
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenBooking();
+                }}
+                className="flex w-full items-center justify-center rounded-lg bg-[#FF6B00] px-4 py-3 text-xs font-bold tracking-[0.08em] text-white transition-colors hover:bg-[#e05e00] cursor-pointer"
               >
-                AGENDAR REVISÃO NO WHATSAPP
-              </a>
+                AGENDAR REVISÃO
+              </button>
             </div>
           </div>
         )}

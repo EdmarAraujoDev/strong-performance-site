@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Expand, X } from 'lucide-react';
-import { WORKSHOP_PHOTOS } from '../data/showroomData';
+import { WORKSHOP_PHOTOS, WORKSHOP_TIMELINE } from '../data/showroomData';
 
 interface WorkshopViewProps {
   onLightboxChange?: (isOpen: boolean) => void;
@@ -95,6 +95,34 @@ export function WorkshopView({ onLightboxChange }: WorkshopViewProps) {
             </button>
           );
         })}
+      </div>
+
+      {/* Linha do Tempo compacta: Como Trabalhamos */}
+      <div className="mt-8 rounded-2xl border border-[#E4E7EC] bg-white p-5 sm:p-6 shadow-[0_4px_16px_rgba(17,19,23,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm sm:text-base font-extrabold tracking-[0.06em] text-[#111317] uppercase">
+            Como Trabalhamos
+          </h2>
+          <span className="text-[11px] font-semibold text-[#FF6B00]">
+            Transparência em 4 etapas
+          </span>
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {WORKSHOP_TIMELINE.map((item) => (
+            <div
+              key={item.step}
+              className="rounded-xl border border-[#E4E7EC] bg-[#F7F8FA] p-3.5"
+            >
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[#FF6B00] text-[10px] font-extrabold text-white">
+                {item.step}
+              </span>
+              <h3 className="mt-2 text-xs font-bold text-[#111317]">{item.title}</h3>
+              <p className="mt-1 text-[11.5px] leading-relaxed text-[#5C6470]">
+                {item.description}
+              </p>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Lightbox em tela cheia */}
