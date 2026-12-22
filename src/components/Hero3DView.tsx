@@ -58,10 +58,11 @@ const COCKPIT_CAMERA_NEAR = 0.08;
 const COCKPIT_POS = { x: 0.32, yHeightRatio: 0.81, zOffset: -0.06 };
 // Deslocamento do ponto de foco (lookAt) à frente e levemente abaixo da linha do teto
 const COCKPIT_LOOK_OFFSET = { xSteerFactor: 2.5, yDrop: 1.25, zAhead: 16 };
-const HOOD_CAM_HEIGHT_RATIO = 0.68;
-const HOOD_CAM_Z_OFFSET = 0.62;
-const HOOD_LOOK_AHEAD_Z = 20;
-const HOOD_LOOK_Y_DROP = 0.12;
+const HOOD_FOV = 68;
+const HOOD_CAM_HEIGHT_RATIO = 0.86;
+const HOOD_CAM_Z_OFFSET = 0.42;
+const HOOD_LOOK_AHEAD_Z = 18;
+const HOOD_LOOK_Y_DROP = 0.85;
 
 /**
  * Descobre o eixo físico real de giro da roda (menor largura na projeção dos vértices)
@@ -1398,9 +1399,17 @@ export function Hero3DView({
     const applyCameraMode = (mode: DriveCameraMode) => {
       tdCameraMode = mode;
       const isCockpit = mode === 'COCKPIT';
-      camera.fov = isCockpit ? COCKPIT_FOV : SHOWROOM_CAMERA_FOV;
+      const isHood = mode === 'HOOD';
+      camera.fov = isCockpit
+        ? COCKPIT_FOV
+        : isHood
+        ? HOOD_FOV
+        : SHOWROOM_CAMERA_FOV;
       camera.near = isCockpit ? COCKPIT_CAMERA_NEAR : SHOWROOM_CAMERA_NEAR;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(
+        Math.min(window.devicePixelRatio, isCockpit ? 1.15 : 1.5)
+      );
       for (let i = 0; i < windshieldMeshes.length; i++) {
         windshieldMeshes[i].visible = !isCockpit;
       }
@@ -2398,6 +2407,16 @@ export function Hero3DView({
       {/* Letreiro gigante atrás/acima do carro (oculto no Test Drive) */}
       {!isDriving && (
         <div className="pointer-events-none relative z-10 flex w-full flex-col items-center justify-center text-center select-none mt-2 sm:mt-4">
+          <div
+            className={`mb-2 sm:mb-3 inline-flex items-center gap-2 rounded-full border px-3.5 py-1 text-[10px] sm:text-xs font-extrabold tracking-[0.1em] uppercase shadow-sm transition-colors ${
+              nightMode
+                ? 'border-[#FF6B00]/45 bg-[#141821]/95 text-white'
+                : 'border-[#FF6B00]/35 bg-white/95 text-[#111317]'
+            }`}
+          >
+            <span className="h-2 w-2 rounded-full bg-[#FF6B00]" />
+            <span>Feliz 2027 • Boas Festas e Excelentes Quilômetros!</span>
+          </div>
           <h1
             className={`font-display font-extrabold uppercase tracking-[-0.03em] text-center break-words transition-colors duration-300 ${
               nightMode ? 'text-white/90' : 'text-[#1D222B]'

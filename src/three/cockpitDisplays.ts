@@ -17,7 +17,7 @@ export const GPS_POS = new THREE.Vector3(0.0, 0.76, 0.58);
 export const GPS_ROT = new THREE.Euler(-0.08, Math.PI + 0.14, 0);
 export const GPS_SIZE = { width: 0.26, height: 0.14 };
 
-const UPDATE_INTERVAL_SEC = 0.06; // ~16 FPS para economia de CPU/GPU
+const UPDATE_INTERVAL_SEC = 0.05; // Alterna Cluster e GPS (~10 FPS cada, nunca 2 uploads no mesmo frame)
 
 // Pré-cálculo único do bounding box da pista para o minimapa (zero alocação no loop)
 let trackMinX = Infinity;
@@ -77,6 +77,7 @@ export function createCockpitDisplays(): CockpitDisplaysController {
   const clusterCtx = clusterCanvas.getContext('2d')!;
   const clusterTex = new THREE.CanvasTexture(clusterCanvas);
   clusterTex.colorSpace = THREE.SRGBColorSpace;
+  clusterTex.generateMipmaps = false;
   clusterTex.minFilter = THREE.LinearFilter;
   clusterTex.magFilter = THREE.LinearFilter;
 
@@ -100,8 +101,40 @@ export function createCockpitDisplays(): CockpitDisplaysController {
   const gpsCtx = gpsCanvas.getContext('2d')!;
   const gpsTex = new THREE.CanvasTexture(gpsCanvas);
   gpsTex.colorSpace = THREE.SRGBColorSpace;
+  gpsTex.generateMipmaps = false;
   gpsTex.minFilter = THREE.LinearFilter;
   gpsTex.magFilter = THREE.LinearFilter;
+
+  // Pré-renderiza o fundo estático do GPS + traçado da pista uma única vez (zero path stroke no loop)
+  const gpsBgCanvas = document.createElement('canvas');
+  gpsBgCanvas.width = 256;
+  gpsBgCanvas.height = 160;
+  const gpsBgCtx = gpsBgCanvas.getContext('2d')!;
+  gpsBgCtx.fillStyle = '#0A0D14';
+  gpsBgCtx.fillRect(0, 0, 256, 160);
+  gpsBgCtx.strokeStyle = '#1E293B';
+  gpsBgCtx.lineWidth = 2;
+  gpsBgCtx.strokeRect(2, 2, 252, 156);
+  gpsBgCtx.fillStyle = '#0F1522';
+  gpsBgCtx.fillRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
+  gpsBgCtx.strokeStyle = '#1E293B';
+  gpsBgCtx.lineWidth = 1;
+  gpsBgCtx.strokeRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
+  gpsBgCtx.beginPath();
+  for (let i = 0; i < TRACK_SEGMENTS; i++) {
+    const px = toMapX(TRACK_CENTERLINE_XZ[i * 2]);
+    const py = toMapY(TRACK_CENTERLINE_XZ[i * 2 + 1]);
+    if (i === 0) gpsBgCtx.moveTo(px, py);
+    else gpsBgCtx.lineTo(px, py);
+  }
+  gpsBgCtx.closePath();
+  gpsBgCtx.strokeStyle = '#475569';
+  gpsBgCtx.lineWidth = 4;
+  gpsBgCtx.stroke();
+  const bgStartX = toMapX(START_LINE.x);
+  const bgStartY = toMapY(START_LINE.z);
+  gpsBgCtx.fillStyle = '#FFFFFF';
+  gpsBgCtx.fillRect(bgStartX - 4, bgStartY - 2, 8, 4);
 
   const gpsGeo = new THREE.PlaneGeometry(GPS_SIZE.width, GPS_SIZE.height);
   const gpsMat = new THREE.MeshBasicMaterial({
@@ -117,6 +150,7 @@ export function createCockpitDisplays(): CockpitDisplaysController {
   gpsMesh.visible = false;
 
   let lastDrawSec = -1;
+  let drawClusterNext = true;
   const tmpBox = new THREE.Box3();
   const tmpCenter = new THREE.Vector3();
   const tmpSize = new THREE.Vector3();
@@ -216,39 +250,7 @@ export function createCockpitDisplays(): CockpitDisplaysController {
     mode: 'SHOWROOM' | 'TEST_DRIVE' | 'FINISHED'
   ) => {
     const ctx = gpsCtx;
-    ctx.fillStyle = '#0A0D14';
-    ctx.fillRect(0, 0, 256, 160);
-
-    // Moldura
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(2, 2, 252, 156);
-
-    // Caixa do minimapa à esquerda
-    ctx.fillStyle = '#0F1522';
-    ctx.fillRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
-    ctx.strokeStyle = '#1E293B';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(MAP_BOX_X, MAP_BOX_Y, MAP_BOX_W, MAP_BOX_H);
-
-    // Traçado fechado da pista
-    ctx.beginPath();
-    for (let i = 0; i < TRACK_SEGMENTS; i++) {
-      const px = toMapX(TRACK_CENTERLINE_XZ[i * 2]);
-      const py = toMapY(TRACK_CENTERLINE_XZ[i * 2 + 1]);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.strokeStyle = '#475569';
-    ctx.lineWidth = 4;
-    ctx.stroke();
-
-    // Linha de largada/chegada em branco
-    const startX = toMapX(START_LINE.x);
-    const startY = toMapY(START_LINE.z);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(startX - 4, startY - 2, 8, 4);
+    ctx.drawImage(gpsBgCanvas, 0, 0);
 
     // Próximo setor/alvo em laranja #FF6B00
     const hasPendingGate = state.nextCheckpointIndex < CIRCUIT_CHECKPOINTS.length;
@@ -445,9 +447,19 @@ export function createCockpitDisplays(): CockpitDisplaysController {
       if (lastDrawSec >= 0 && nowSec - lastDrawSec < UPDATE_INTERVAL_SEC) {
         return;
       }
+      if (lastDrawSec < 0) {
+        lastDrawSec = nowSec;
+        drawCluster(state, nowSec);
+        drawGps(state, mode);
+        return;
+      }
       lastDrawSec = nowSec;
-      drawCluster(state, nowSec);
-      drawGps(state, mode);
+      if (drawClusterNext) {
+        drawCluster(state, nowSec);
+      } else {
+        drawGps(state, mode);
+      }
+      drawClusterNext = !drawClusterNext;
     },
     dispose: () => {
       clusterGeo.dispose();
