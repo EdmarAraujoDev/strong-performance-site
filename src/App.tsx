@@ -45,6 +45,7 @@ export function App() {
   const [bookingInitialService, setBookingInitialService] = useState<string | null>(
     null
   );
+  const [testDriveActive, setTestDriveActive] = useState(false);
 
   // Swipe horizontal no mobile fora do canvas 3D
   const touchStartRef = useRef<{ x: number; y: number; blocked: boolean } | null>(
@@ -119,6 +120,7 @@ export function App() {
     setActiveTab(tab);
     setHighlightedHotspotId(hotspotId ?? null);
     setLightboxOpen(false);
+    setTestDriveActive(false);
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
@@ -128,7 +130,13 @@ export function App() {
   }, []);
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (window.innerWidth >= 768 || lightboxOpen || bookingOpen || searchOpen) {
+    if (
+      window.innerWidth >= 768 ||
+      lightboxOpen ||
+      bookingOpen ||
+      searchOpen ||
+      testDriveActive
+    ) {
       touchStartRef.current = null;
       return;
     }
@@ -188,23 +196,25 @@ export function App() {
       />
 
       <main className="pt-[67.5px] md:pt-[79.5px]">
-        {/* Banner rápido de WhatsApp no Mobile (conforme referência) */}
-        <div className="md:hidden px-4 pt-3">
-          <button
-            type="button"
-            onClick={() => handleOpenBooking()}
-            aria-label="Agendar revisão rápida pelo WhatsApp da Strong Performance"
-            className="flex w-full flex-col items-center justify-center rounded-xl bg-gradient-to-r from-[#111317] via-[#2c190c] to-[#FF6B00] px-4 py-2.5 text-center text-white shadow-[0_6px_18px_rgba(255,107,0,0.22)] active:scale-[0.99] transition-transform cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-[0.06em] uppercase">
-              <MessageCircle className="h-3.5 w-3.5 text-[#25D366]" aria-hidden="true" />
-              <span>AGENDAR REVISÃO RÁPIDA (WHATSAPP)</span>
-            </span>
-            <span className="mt-1 rounded-full bg-white/15 px-3 py-0.5 text-[10px] font-medium text-white/95">
-              Agende online em 1 min
-            </span>
-          </button>
-        </div>
+        {/* Banner rápido de WhatsApp no Mobile (oculto no Test Drive) */}
+        {!testDriveActive && (
+          <div className="md:hidden px-4 pt-3">
+            <button
+              type="button"
+              onClick={() => handleOpenBooking()}
+              aria-label="Agendar revisão rápida pelo WhatsApp da Strong Performance"
+              className="flex w-full flex-col items-center justify-center rounded-xl bg-gradient-to-r from-[#111317] via-[#2c190c] to-[#FF6B00] px-4 py-2.5 text-center text-white shadow-[0_6px_18px_rgba(255,107,0,0.22)] active:scale-[0.99] transition-transform cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 text-[11px] font-extrabold tracking-[0.06em] uppercase">
+                <MessageCircle className="h-3.5 w-3.5 text-[#25D366]" aria-hidden="true" />
+                <span>AGENDAR REVISÃO RÁPIDA (WHATSAPP)</span>
+              </span>
+              <span className="mt-1 rounded-full bg-white/15 px-3 py-0.5 text-[10px] font-medium text-white/95">
+                Agende online em 1 min
+              </span>
+            </button>
+          </div>
+        )}
 
         <div key={activeTab} className="animate-view-enter">
           {activeTab === 'inicio' && (
@@ -227,7 +237,11 @@ export function App() {
                 </section>
               }
             >
-              <Hero3DView onNavigateTab={(tab) => handleSelectTab(tab)} />
+              <Hero3DView
+                onNavigateTab={(tab) => handleSelectTab(tab)}
+                onTestDriveModeChange={setTestDriveActive}
+                onOpenBooking={() => handleOpenBooking('Revisão Pós-Test Drive')}
+              />
             </Suspense>
           )}
           {activeTab === 'motor' && (
@@ -263,7 +277,8 @@ export function App() {
       <ShowroomNav
         activeTab={activeTab}
         onSelectTab={(tab) => handleSelectTab(tab)}
-        disableKeyboard={lightboxOpen || searchOpen || bookingOpen}
+        disableKeyboard={lightboxOpen || searchOpen || bookingOpen || testDriveActive}
+        hidden={testDriveActive}
       />
 
       <QuickSearchModal

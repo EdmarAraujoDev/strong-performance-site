@@ -6,12 +6,14 @@ interface ShowroomNavProps {
   activeTab: TabId;
   onSelectTab: (tab: TabId) => void;
   disableKeyboard?: boolean;
+  hidden?: boolean;
 }
 
 export function ShowroomNav({
   activeTab,
   onSelectTab,
   disableKeyboard = false,
+  hidden = false,
 }: ShowroomNavProps) {
   const currentIndex = NAV_TABS.findIndex((t) => t.id === activeTab);
   const prevTab = NAV_TABS[(currentIndex - 1 + NAV_TABS.length) % NAV_TABS.length];
@@ -38,6 +40,8 @@ export function ShowroomNav({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [disableKeyboard, nextTab.id, onSelectTab, prevTab.id]);
+
+  if (hidden) return null;
 
   return (
     <>
