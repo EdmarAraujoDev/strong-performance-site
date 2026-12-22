@@ -32,6 +32,83 @@ import { useTiltSteering } from '../hooks/useTiltSteering';
 type SnapAngle = 'perfil' | 'frente' | 'traseira' | 'tresquartos';
 type GameMode = 'SHOWROOM' | 'TEST_DRIVE' | 'FINISHED';
 
+const STRAIGHTEN_WHEELS = true;
+
+/**
+ * Descobre o eixo físico real de giro da roda (menor largura na projeção dos vértices)
+ * testando camberZ (-12°..+12°, passo 0.25°) e toeY (-5°..+5°, passo 0.25°).
+ */
+function findWheelCamberAndToe(
+  meshes: THREE.Mesh[],
+  carRoot: THREE.Object3D,
+  localCenter: THREE.Vector3
+): { bestCamberZ: number; bestToeY: number } {
+  const invCarRoot = new THREE.Matrix4().copy(carRoot.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const v = new THREE.Vector3();
+
+  // Amostra até ~1.500 vértices centrados em localCenter no espaço de carRoot
+  const pts: number[] = [];
+  const maxSamples = 1500;
+  let totalVerts = 0;
+  for (let m = 0; m < meshes.length; m++) {
+    const pos = meshes[m].geometry?.attributes?.position;
+    if (pos) totalVerts += pos.count;
+  }
+  const stride = Math.max(1, Math.floor(totalVerts / maxSamples));
+
+  for (let m = 0; m < meshes.length; m++) {
+    const mesh = meshes[m];
+    const pos = mesh.geometry?.attributes?.position;
+    if (!pos) continue;
+    relMat.multiplyMatrices(invCarRoot, mesh.matrixWorld);
+    for (let i = 0; i < pos.count; i += stride) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(relMat);
+      pts.push(v.x - localCenter.x, v.y - localCenter.y, v.z - localCenter.z);
+    }
+  }
+
+  if (pts.length === 0) return { bestCamberZ: 0, bestToeY: 0 };
+
+  let bestSpan = Infinity;
+  let bestCamberDeg = 0;
+  let bestToeDeg = 0;
+  const DEG2RAD = Math.PI / 180;
+
+  // Busca em grade: camberZ [-12..+12] e toeY [-5..+5], passo 0.25°
+  for (let camberDeg = -12; camberDeg <= 12; camberDeg += 0.25) {
+    const cz = camberDeg * DEG2RAD;
+    const sinC = Math.sin(cz);
+    const cosC = Math.cos(cz);
+    for (let toeDeg = -5; toeDeg <= 5; toeDeg += 0.25) {
+      const ty = toeDeg * DEG2RAD;
+      // (1, 0, 0) rotacionado por Euler(0, toeY, camberZ)
+      const ax = Math.cos(ty) * cosC;
+      const ay = sinC;
+      const az = -Math.sin(ty) * cosC;
+
+      let minDot = Infinity;
+      let maxDot = -Infinity;
+      for (let i = 0; i < pts.length; i += 3) {
+        const d = pts[i] * ax + pts[i + 1] * ay + pts[i + 2] * az;
+        if (d < minDot) minDot = d;
+        if (d > maxDot) maxDot = d;
+      }
+      const span = maxDot - minDot;
+      if (span < bestSpan) {
+        bestSpan = span;
+        bestCamberDeg = camberDeg;
+        bestToeDeg = toeDeg;
+      }
+    }
+  }
+
+  return {
+    bestCamberZ: bestCamberDeg * DEG2RAD,
+    bestToeY: bestToeDeg * DEG2RAD,
+  };
+}
+
 interface Hero3DViewProps {
   onNavigateTab: (tab: TabId) => void;
   onTestDriveModeChange?: (active: boolean) => void;
@@ -1454,6 +1531,9 @@ export function Hero3DView({
 
         if (hasSeparate4Wheels) {
           useMergedWheelBlur = false;
+          const wheelRootGroups: THREE.Group[] = [];
+          const camberDebug: Record<string, { camberDeg: number; toeDeg: number }> = {};
+
           (['FL', 'FR', 'RL', 'RR'] as Quadrant[]).forEach((q) => {
             if (quadMeshes[q].length === 0 || quadTireBoxes[q].isEmpty()) return;
             const wheelBox = new THREE.Box3();
@@ -1465,33 +1545,75 @@ export function Hero3DView({
             const wheelRadius = Math.max(wheelSize.y * 0.5, 0.22);
             const localCenter = carRoot.worldToLocal(worldCenter.clone());
 
+            const { bestCamberZ, bestToeY } = findWheelCamberAndToe(
+              quadMeshes[q],
+              carRoot,
+              localCenter
+            );
+            camberDebug[q] = {
+              camberDeg: +THREE.MathUtils.radToDeg(bestCamberZ).toFixed(2),
+              toeDeg: +THREE.MathUtils.radToDeg(bestToeY).toFixed(2),
+            };
+
+            const camberGroup = new THREE.Group();
+            camberGroup.name = `camberGroup_${q}`;
+
+            const spinGroup = new THREE.Group();
+            spinGroup.name = `spinGroup_${q}`;
+
             if (q === 'FL' || q === 'FR') {
               const steerGroup = new THREE.Group();
               steerGroup.name = `steerGroup_${q}`;
               steerGroup.position.copy(localCenter);
               carRoot.add(steerGroup);
 
-              const spinGroup = new THREE.Group();
-              spinGroup.name = `spinGroup_${q}`;
-              steerGroup.add(spinGroup);
+              camberGroup.rotation.set(0, bestToeY, bestCamberZ);
+              steerGroup.add(camberGroup);
+              camberGroup.add(spinGroup);
               carRoot.updateMatrixWorld(true);
 
               quadMeshes[q].forEach((m) => spinGroup.attach(m));
-              quadCalipers[q].forEach((c) => steerGroup.attach(c));
+              quadCalipers[q].forEach((c) => camberGroup.attach(c));
+              if (STRAIGHTEN_WHEELS) {
+                camberGroup.rotation.set(0, 0, 0);
+              }
               frontSteerGroups.push(steerGroup);
+              wheelRootGroups.push(steerGroup);
               allWheelSpins.push({ spinGroup, radius: wheelRadius });
             } else {
-              const spinGroup = new THREE.Group();
-              spinGroup.name = `spinGroup_${q}`;
-              spinGroup.position.copy(localCenter);
-              carRoot.add(spinGroup);
+              camberGroup.position.copy(localCenter);
+              camberGroup.rotation.set(0, bestToeY, bestCamberZ);
+              carRoot.add(camberGroup);
+              camberGroup.add(spinGroup);
               carRoot.updateMatrixWorld(true);
 
               quadMeshes[q].forEach((m) => spinGroup.attach(m));
+              if (STRAIGHTEN_WHEELS) {
+                camberGroup.rotation.set(0, 0, 0);
+              }
+              wheelRootGroups.push(camberGroup);
               allWheelSpins.push({ spinGroup, radius: wheelRadius });
               rearWheelSpins.push({ spinGroup, radius: wheelRadius });
             }
           });
+
+          if (STRAIGHTEN_WHEELS && allTireMeshes.length > 0) {
+            carRoot.updateMatrixWorld(true);
+            const straightenedTiresBox = new THREE.Box3();
+            allTireMeshes.forEach((m) => straightenedTiresBox.expandByObject(m));
+            const deltaY = straightenedTiresBox.min.y;
+            if (Math.abs(deltaY) > 1e-5) {
+              modelWrapper.position.y -= deltaY;
+              for (let i = 0; i < wheelRootGroups.length; i++) {
+                wheelRootGroups[i].position.y -= deltaY;
+              }
+              carRoot.updateMatrixWorld(true);
+            }
+          }
+
+          if (import.meta.env.DEV) {
+            console.info('[Strong3D Wheel Camber/Toe]', camberDebug);
+          }
 
           const rlC = new THREE.Vector3();
           const rrC = new THREE.Vector3();
