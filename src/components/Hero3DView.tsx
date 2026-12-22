@@ -7,6 +7,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -39,12 +40,28 @@ import {
   TARGET_TIME_SECONDS,
   TRACK_HALF_WIDTH,
 } from '../three/trackCircuit';
+import { createCockpitDisplays } from '../three/cockpitDisplays';
 import { useTiltSteering } from '../hooks/useTiltSteering';
 
 type SnapAngle = 'perfil' | 'frente' | 'traseira' | 'tresquartos';
 type GameMode = 'SHOWROOM' | 'TEST_DRIVE' | 'FINISHED';
+type DriveCameraMode = 'CHASE' | 'COCKPIT' | 'HOOD';
 
 const STRAIGHTEN_WHEELS = true;
+
+// Câmeras do Test Drive (ajuste fino em metros no espaço local de carVisual: +X esquerda, +Y cima, +Z frente)
+const SHOWROOM_CAMERA_FOV = 34;
+const SHOWROOM_CAMERA_NEAR = 0.1;
+const COCKPIT_FOV = 80;
+const COCKPIT_CAMERA_NEAR = 0.08;
+// Posição da câmera 1ª Pessoa (x: deslocada sutilmente ao centro; yHeightRatio: altura no carBox; zOffset: recuada para enquadrar volante + painel + GPS)
+const COCKPIT_POS = { x: 0.32, yHeightRatio: 0.81, zOffset: -0.06 };
+// Deslocamento do ponto de foco (lookAt) à frente e levemente abaixo da linha do teto
+const COCKPIT_LOOK_OFFSET = { xSteerFactor: 2.5, yDrop: 1.25, zAhead: 16 };
+const HOOD_CAM_HEIGHT_RATIO = 0.68;
+const HOOD_CAM_Z_OFFSET = 0.62;
+const HOOD_LOOK_AHEAD_Z = 20;
+const HOOD_LOOK_Y_DROP = 0.12;
 
 /**
  * Descobre o eixo físico real de giro da roda (menor largura na projeção dos vértices)
@@ -137,6 +154,61 @@ function findWheelCamberAndToe(
     bestCamberZ: bestCamberDeg * DEG2RAD,
     bestToeY: bestToeDeg * DEG2RAD,
   };
+}
+
+/**
+ * Descobre o ângulo de inclinação (pitch em X) da coluna de direção
+ * encontrando a normal onde a espessura projetada do volante é mínima.
+ */
+function findSteeringColumnPitch(
+  meshes: THREE.Mesh[],
+  carVisual: THREE.Object3D,
+  centerLocal: THREE.Vector3
+): number {
+  const invVisual = new THREE.Matrix4().copy(carVisual.matrixWorld).invert();
+  const relMat = new THREE.Matrix4();
+  const tmpV = new THREE.Vector3();
+  const pts: number[] = [];
+
+  for (let m = 0; m < meshes.length; m++) {
+    const posAttr = meshes[m].geometry?.attributes?.position;
+    if (!posAttr) continue;
+    relMat.multiplyMatrices(invVisual, meshes[m].matrixWorld);
+    const step = Math.max(1, Math.floor(posAttr.count / 400));
+    for (let i = 0; i < posAttr.count; i += step) {
+      tmpV.fromBufferAttribute(posAttr, i).applyMatrix4(relMat);
+      pts.push(
+        tmpV.x - centerLocal.x,
+        tmpV.y - centerLocal.y,
+        tmpV.z - centerLocal.z
+      );
+    }
+  }
+
+  if (pts.length < 12) return -0.35;
+
+  const DEG2RAD = Math.PI / 180;
+  let bestPitchDeg = -20;
+  let bestSpan = Infinity;
+  for (let pitchDeg = -45; pitchDeg <= 45; pitchDeg += 0.5) {
+    const rad = pitchDeg * DEG2RAD;
+    const ay = -Math.sin(rad);
+    const az = Math.cos(rad);
+    let minDot = Infinity;
+    let maxDot = -Infinity;
+    for (let i = 0; i < pts.length; i += 3) {
+      const d = pts[i + 1] * ay + pts[i + 2] * az;
+      if (d < minDot) minDot = d;
+      if (d > maxDot) maxDot = d;
+    }
+    const span = maxDot - minDot;
+    if (span < bestSpan) {
+      bestSpan = span;
+      bestPitchDeg = pitchDeg;
+    }
+  }
+
+  return bestPitchDeg * DEG2RAD;
 }
 
 interface Hero3DViewProps {
@@ -363,6 +435,7 @@ export function Hero3DView({
 
   // Mini-game Test Drive state (apenas eventos pontuais, zero setState a 60fps)
   const [gameMode, setGameMode] = useState<GameMode>('SHOWROOM');
+  const [cameraMode, setCameraMode] = useState<DriveCameraMode>('CHASE');
   const [activeGateIndex, setActiveGateIndex] = useState<number>(0);
   const [gateFlashText, setGateFlashText] = useState<string | null>(null);
   const [finalTime, setFinalTime] = useState<number>(0);
@@ -427,6 +500,7 @@ export function Hero3DView({
   const startTestDriveRef = useRef<(() => void) | null>(null);
   const restartTestDriveRef = useRef<(() => void) | null>(null);
   const exitTestDriveRef = useRef<(() => void) | null>(null);
+  const cycleCameraModeRef = useRef<(() => void) | null>(null);
   const pointerDownTimeRef = useRef<number>(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -480,7 +554,12 @@ export function Hero3DView({
     fillLight.position.set(-5, 4, -4);
     scene.add(fillLight);
 
-    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(
+      SHOWROOM_CAMERA_FOV,
+      width / height,
+      SHOWROOM_CAMERA_NEAR,
+      100
+    );
     camera.position.set(0, 1.05, 5.4);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -739,6 +818,22 @@ export function Hero3DView({
     const tdState = createInitialTestDriveState();
     const chaseTargetPos = new THREE.Vector3();
     const chaseLookAt = new THREE.Vector3();
+    const _camLocalPos = new THREE.Vector3();
+    const _camWorldPos = new THREE.Vector3();
+    const _lookLocalPos = new THREE.Vector3();
+    const _lookWorldPos = new THREE.Vector3();
+    const cockpitCamLocal = new THREE.Vector3(
+      COCKPIT_POS.x,
+      0.88,
+      COCKPIT_POS.zOffset
+    );
+    const hoodCamLocal = new THREE.Vector3(0, 0.78, HOOD_CAM_Z_OFFSET);
+    let tdCameraMode: DriveCameraMode = 'CHASE';
+    const windshieldMeshes: THREE.Mesh[] = [];
+    const seatMeshes: THREE.Mesh[] = [];
+    let steeringSpinGroup: THREE.Group | null = null;
+    const cockpitDisplays = createCockpitDisplays();
+    carVisual.add(cockpitDisplays.clusterMesh, cockpitDisplays.gpsMesh);
     let gateFlashTimer: number | null = null;
     let lastBrakingLightState = false;
     let prevOffTrackState = false;
@@ -966,6 +1061,12 @@ export function Hero3DView({
         for (let i = 0; i < frontSteerGroups.length; i++) {
           frontSteerGroups[i].rotation.y = tdState.visualSteer;
         }
+        if (steeringSpinGroup) {
+          steeringSpinGroup.rotation.z = -tdState.visualSteer * 3.8;
+        }
+        if (tdCameraMode === 'COCKPIT') {
+          cockpitDisplays.update(tdState, tdMode, now * 0.001);
+        }
 
         // Rolamento das 4 rodas (somente eixo X: topo gira para +Z ao avançar)
         for (let i = 0; i < allWheelSpins.length; i++) {
@@ -1018,24 +1119,57 @@ export function Hero3DView({
           }
         }
 
-        // Chase Cam FPS-independente atrás do carro (-Z relativo a heading)
-        const camLerp = 1 - Math.exp(-6 * delta);
-        const forwardX = Math.sin(tdState.heading);
-        const forwardZ = Math.cos(tdState.heading);
-        chaseTargetPos.set(
-          tdState.x - forwardX * 6.4,
-          Math.max(1.2, 2.35 + offTrackShake),
-          tdState.z - forwardZ * 6.4
-        );
-        camera.position.lerp(chaseTargetPos, camLerp);
-        if (camera.position.y < 1.2) camera.position.y = 1.2;
+        // Câmera do Test Drive: 3ª Pessoa (Chase), 1ª Pessoa (Cockpit) ou Capô (Hood)
+        if (tdCameraMode === 'COCKPIT') {
+          _camLocalPos.set(
+            cockpitCamLocal.x,
+            cockpitCamLocal.y + offTrackShake * 0.5,
+            cockpitCamLocal.z
+          );
+          _lookLocalPos.set(
+            cockpitCamLocal.x + tdState.steerAngle * COCKPIT_LOOK_OFFSET.xSteerFactor,
+            cockpitCamLocal.y - COCKPIT_LOOK_OFFSET.yDrop,
+            cockpitCamLocal.z + COCKPIT_LOOK_OFFSET.zAhead
+          );
+          carVisual.localToWorld(_camWorldPos.copy(_camLocalPos));
+          carVisual.localToWorld(_lookWorldPos.copy(_lookLocalPos));
+          camera.position.copy(_camWorldPos);
+          camera.lookAt(_lookWorldPos);
+        } else if (tdCameraMode === 'HOOD') {
+          _camLocalPos.set(
+            hoodCamLocal.x,
+            hoodCamLocal.y + offTrackShake * 0.4,
+            hoodCamLocal.z
+          );
+          _lookLocalPos.set(
+            hoodCamLocal.x + tdState.steerAngle * 1.8,
+            hoodCamLocal.y - HOOD_LOOK_Y_DROP,
+            hoodCamLocal.z + HOOD_LOOK_AHEAD_Z
+          );
+          carVisual.localToWorld(_camWorldPos.copy(_camLocalPos));
+          carVisual.localToWorld(_lookWorldPos.copy(_lookLocalPos));
+          camera.position.copy(_camWorldPos);
+          camera.lookAt(_lookWorldPos);
+        } else {
+          // Chase Cam FPS-independente atrás do carro (-Z relativo a heading)
+          const camLerp = 1 - Math.exp(-6 * delta);
+          const forwardX = Math.sin(tdState.heading);
+          const forwardZ = Math.cos(tdState.heading);
+          chaseTargetPos.set(
+            tdState.x - forwardX * 6.4,
+            Math.max(1.2, 2.35 + offTrackShake),
+            tdState.z - forwardZ * 6.4
+          );
+          camera.position.lerp(chaseTargetPos, camLerp);
+          if (camera.position.y < 1.2) camera.position.y = 1.2;
 
-        chaseLookAt.set(
-          tdState.x + forwardX * 3.2,
-          0.75,
-          tdState.z + forwardZ * 3.2
-        );
-        camera.lookAt(chaseLookAt);
+          chaseLookAt.set(
+            tdState.x + forwardX * 3.2,
+            0.75,
+            tdState.z + forwardZ * 3.2
+          );
+          camera.lookAt(chaseLookAt);
+        }
 
         // Atualiza HUD via DOM refs (ZERO setState a 60 FPS)
         if (timerHudRef.current) {
@@ -1261,6 +1395,34 @@ export function Hero3DView({
       tdInputRef.current.drift = false;
     };
 
+    const applyCameraMode = (mode: DriveCameraMode) => {
+      tdCameraMode = mode;
+      const isCockpit = mode === 'COCKPIT';
+      camera.fov = isCockpit ? COCKPIT_FOV : SHOWROOM_CAMERA_FOV;
+      camera.near = isCockpit ? COCKPIT_CAMERA_NEAR : SHOWROOM_CAMERA_NEAR;
+      camera.updateProjectionMatrix();
+      for (let i = 0; i < windshieldMeshes.length; i++) {
+        windshieldMeshes[i].visible = !isCockpit;
+      }
+      for (let i = 0; i < seatMeshes.length; i++) {
+        seatMeshes[i].visible = !isCockpit;
+      }
+      cockpitDisplays.setVisible(isCockpit);
+      setCameraMode(mode);
+    };
+
+    cycleCameraModeRef.current = () => {
+      if (tdMode !== 'TEST_DRIVE') return;
+      const next: DriveCameraMode =
+        tdCameraMode === 'CHASE'
+          ? 'COCKPIT'
+          : tdCameraMode === 'COCKPIT'
+          ? 'HOOD'
+          : 'CHASE';
+      applyCameraMode(next);
+      requestRender();
+    };
+
     const placeCarAtStartLine = () => {
       carRoot.position.set(tdState.x, 0, tdState.z);
       carRoot.rotation.set(0, tdState.heading, 0);
@@ -1291,6 +1453,7 @@ export function Hero3DView({
       snapAnimating = false;
       trackGroup.visible = true;
       scene.fog = new THREE.Fog(isNight ? 0x0f1218 : 0xf7f8fa, 36, 92);
+      applyCameraMode('CHASE');
       placeCarAtStartLine();
       setActiveGateIndex(0);
       setGateFlashText(null);
@@ -1328,6 +1491,8 @@ export function Hero3DView({
       for (let i = 0; i < frontSteerGroups.length; i++) {
         frontSteerGroups[i].rotation.y = 0;
       }
+      if (steeringSpinGroup) steeringSpinGroup.rotation.z = 0;
+      applyCameraMode('CHASE');
       carVisual.position.set(0, 0, 0);
       carVisual.rotation.set(0, 0, 0);
       carRoot.position.set(0, 0, 0);
@@ -1388,6 +1553,9 @@ export function Hero3DView({
       } else if (e.code === 'Space') {
         e.preventDefault();
         tdInputRef.current.drift = true;
+      } else if (key === 'c') {
+        e.preventDefault();
+        cycleCameraModeRef.current?.();
       } else if (key === 'r') {
         e.preventDefault();
         restartTestDriveRef.current?.();
@@ -1515,10 +1683,13 @@ export function Hero3DView({
         const caliperMeshes: THREE.Mesh[] = [];
         const driverDoorMeshes: THREE.Mesh[] = [];
         const passengerDoorMeshes: THREE.Mesh[] = [];
+        const steeringWheelMeshes: THREE.Mesh[] = [];
         let bodyMesh: THREE.Mesh | null = null;
         let headlightMesh: THREE.Mesh | null = null;
         let taillightMesh: THREE.Mesh | null = null;
         let exhaustMesh: THREE.Mesh | null = null;
+        let clusterTargetMesh: THREE.Mesh | null = null;
+        let gpsTargetMesh: THREE.Mesh | null = null;
 
         // Helper para clonar material antes de aplicar emissivo (nunca vaza para outras peças!)
         const registerLightMaterial = (
@@ -1556,6 +1727,11 @@ export function Hero3DView({
           }
           if (/^Driver_Door/i.test(name)) driverDoorMeshes.push(obj);
           if (/^Passenger_Door/i.test(name)) passengerDoorMeshes.push(obj);
+          if (/^Steering Wheel/i.test(name)) steeringWheelMeshes.push(obj);
+          if (/^glass_Material/i.test(name)) windshieldMeshes.push(obj);
+          if (/^seats/i.test(name)) seatMeshes.push(obj);
+          if (name.startsWith('Dashboard_Material #1548')) clusterTargetMesh = obj;
+          if (name.startsWith('Dashboard_Material #1522')) gpsTargetMesh = obj;
 
           if (name.startsWith('Body_Material #692')) bodyMesh = obj;
 
@@ -1603,6 +1779,45 @@ export function Hero3DView({
         const carSize = new THREE.Vector3();
         carBox.getCenter(carCenter);
         carBox.getSize(carSize);
+
+        // Coordenadas locais das câmeras 1ª Pessoa (Cabine) e Capô calculadas do Box3 real
+        cockpitCamLocal.set(
+          COCKPIT_POS.x,
+          carBox.min.y + carSize.y * COCKPIT_POS.yHeightRatio,
+          carCenter.z + COCKPIT_POS.zOffset
+        );
+        hoodCamLocal.set(
+          carCenter.x,
+          carBox.min.y + carSize.y * HOOD_CAM_HEIGHT_RATIO,
+          carCenter.z + HOOD_CAM_Z_OFFSET
+        );
+
+        // Alinha painel digital e GPS central no visor real do Dashboard
+        cockpitDisplays.alignToMeshes(carVisual, clusterTargetMesh, gpsTargetMesh);
+
+        // Pivô do volante separado em 1ª pessoa com inclinação real da coluna de direção
+        if (steeringWheelMeshes.length > 0) {
+          const swBox = new THREE.Box3();
+          steeringWheelMeshes.forEach((m) => swBox.expandByObject(m));
+          const swCenter = new THREE.Vector3();
+          swBox.getCenter(swCenter);
+          const swLocal = carVisual.worldToLocal(swCenter.clone());
+          const columnPitchX = findSteeringColumnPitch(
+            steeringWheelMeshes,
+            carVisual,
+            swLocal
+          );
+
+          const steeringMountGroup = new THREE.Group();
+          steeringMountGroup.position.copy(swLocal);
+          steeringMountGroup.rotation.x = columnPitchX;
+          carVisual.add(steeringMountGroup);
+
+          steeringSpinGroup = new THREE.Group();
+          steeringMountGroup.add(steeringSpinGroup);
+          carVisual.updateMatrixWorld(true);
+          steeringWheelMeshes.forEach((m) => steeringSpinGroup!.attach(m));
+        }
 
         // 4. Pivô duplo nas dianteiras (steerGroup + spinGroup) e spinGroup nas traseiras
         const quadMeshes: Record<Quadrant, THREE.Mesh[]> = {
@@ -2081,6 +2296,7 @@ export function Hero3DView({
       shadowGeo.dispose();
       shadowMat.dispose();
       shadowTex.dispose();
+      cockpitDisplays.dispose();
       floorBeamGeo.dispose();
       frontFloorMat.dispose();
       rearFloorMat.dispose();
@@ -2338,6 +2554,26 @@ export function Hero3DView({
                 )}
                 <button
                   type="button"
+                  onClick={() => cycleCameraModeRef.current?.()}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-bold shadow-sm cursor-pointer ${
+                    cameraMode !== 'CHASE'
+                      ? 'border-[#FF6B00] bg-[#FF6B00]/15 text-[#FF6B00]'
+                      : nightMode
+                      ? 'border-white/15 bg-[#141821]/95 text-white hover:border-[#FF6B00]'
+                      : 'border-[#E4E7EC] bg-white/95 text-[#111317] hover:border-[#FF6B00]'
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>
+                    {cameraMode === 'CHASE'
+                      ? '3ª PESSOA'
+                      : cameraMode === 'COCKPIT'
+                      ? '1ª PESSOA'
+                      : 'CAPÔ'}
+                  </span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => restartTestDriveRef.current?.()}
                   className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-bold shadow-sm cursor-pointer ${
                     nightMode
@@ -2472,30 +2708,32 @@ export function Hero3DView({
 
               {/* Centro/Esquerda Desktop: Velocímetro + Barra RPM + Legenda Teclas */}
               <div className="hidden md:flex items-center gap-3">
-                <div
-                  className={`rounded-xl border px-4 py-2.5 shadow-sm ${
-                    nightMode
-                      ? 'border-white/15 bg-[#141821]/95 text-white'
-                      : 'border-[#E4E7EC] bg-white/95 text-[#111317]'
-                  }`}
-                >
-                  <div className="flex items-baseline gap-1.5">
-                    <span
-                      ref={speedHudRef}
-                      className="font-mono text-2xl font-extrabold tabular-nums"
-                    >
-                      0
-                    </span>
-                    <span className="text-[10px] font-bold text-[#5C6470]">KM/H</span>
+                {cameraMode !== 'COCKPIT' && (
+                  <div
+                    className={`rounded-xl border px-4 py-2.5 shadow-sm ${
+                      nightMode
+                        ? 'border-white/15 bg-[#141821]/95 text-white'
+                        : 'border-[#E4E7EC] bg-white/95 text-[#111317]'
+                    }`}
+                  >
+                    <div className="flex items-baseline gap-1.5">
+                      <span
+                        ref={speedHudRef}
+                        className="font-mono text-2xl font-extrabold tabular-nums"
+                      >
+                        0
+                      </span>
+                      <span className="text-[10px] font-bold text-[#5C6470]">KM/H</span>
+                    </div>
+                    <div className="mt-1.5 h-1.5 w-28 overflow-hidden rounded-full bg-[#E4E7EC]/40">
+                      <div
+                        ref={rpmBarHudRef}
+                        className="h-full origin-left rounded-full bg-[#FF6B00]"
+                        style={{ transform: 'scaleX(0.08)' }}
+                      />
+                    </div>
                   </div>
-                  <div className="mt-1.5 h-1.5 w-28 overflow-hidden rounded-full bg-[#E4E7EC]/40">
-                    <div
-                      ref={rpmBarHudRef}
-                      className="h-full origin-left rounded-full bg-[#FF6B00]"
-                      style={{ transform: 'scaleX(0.08)' }}
-                    />
-                  </div>
-                </div>
+                )}
                 <div
                   className={`rounded-xl border px-3.5 py-2 text-[11px] font-medium shadow-sm ${
                     nightMode
