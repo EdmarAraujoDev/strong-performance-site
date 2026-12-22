@@ -646,10 +646,10 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       frontFloorBeam.visible = on;
       rearFloorBeam.visible = on;
 
-      frontHaloMat.opacity = on ? (isNight ? 0.92 : 0.65) : 0;
-      rearHaloMat.opacity = on ? (isNight ? 0.92 : 0.68) : 0;
-      frontFloorMat.opacity = on ? (isNight ? 0.34 : 0.12) : 0;
-      rearFloorMat.opacity = on ? (isNight ? 0.28 : 0.1) : 0;
+      frontHaloMat.opacity = on ? (isNight ? 0.62 : 0.45) : 0;
+      rearHaloMat.opacity = on ? (isNight ? 0.65 : 0.48) : 0;
+      frontFloorMat.opacity = on ? (isNight ? 0.28 : 0.1) : 0;
+      rearFloorMat.opacity = on ? (isNight ? 0.24 : 0.09) : 0;
 
       for (let i = 0; i < lightMaterialRecords.length; i++) {
         const rec = lightMaterialRecords[i];
@@ -681,10 +681,10 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       fillLight.intensity = night ? 0.45 : 0.7;
       renderer.toneMappingExposure = night ? 0.96 : 1.08;
       if (areLightsOn) {
-        frontHaloMat.opacity = night ? 0.92 : 0.65;
-        rearHaloMat.opacity = night ? 0.92 : 0.68;
-        frontFloorMat.opacity = night ? 0.34 : 0.12;
-        rearFloorMat.opacity = night ? 0.28 : 0.1;
+        frontHaloMat.opacity = night ? 0.62 : 0.45;
+        rearHaloMat.opacity = night ? 0.65 : 0.48;
+        frontFloorMat.opacity = night ? 0.28 : 0.1;
+        rearFloorMat.opacity = night ? 0.24 : 0.09;
       }
       for (let i = 0; i < smokePool.length; i++) {
         smokePool[i].material.color.setHex(night ? 0xd1d5db : 0x6b7280);
@@ -1005,76 +1005,126 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
           );
         }
 
-        // 5. Ancora Faróis Dianteiros simétricos dentro de carRoot
-        if (headlightMesh) {
-          const hlAllBox = new THREE.Box3().setFromObject(headlightMesh);
-          const hlAllCenter = new THREE.Vector3();
-          hlAllBox.getCenter(hlAllCenter);
-          const { leftBox, rightBox } = splitMeshWorldBoxes(
-            headlightMesh,
-            hlAllCenter.z
-          );
-          const lC = new THREE.Vector3();
-          const rC = new THREE.Vector3();
-          const lS = new THREE.Vector3();
-          leftBox.getCenter(lC);
-          rightBox.getCenter(rC);
-          leftBox.getSize(lS);
+        // Box3 completo do carro inteiro para trava anti-centro e planos de chão
+        carRoot.updateMatrixWorld(true);
+        const fullCarBox = new THREE.Box3().setFromObject(carRoot);
+        const fullCarCenter = new THREE.Vector3();
+        const fullCarSize = new THREE.Vector3();
+        fullCarBox.getCenter(fullCarCenter);
+        fullCarBox.getSize(fullCarSize);
+        const minLenThreshold = fullCarSize.x * 0.35;
 
-          const midZ = (lC.z + rC.z) * 0.5;
-          const halfLat = (Math.abs(lC.z - midZ) + Math.abs(rC.z - midZ)) * 0.5;
-          const avgY = (lC.y + rC.y) * 0.5;
-          const frontFaceX = Math.max(leftBox.max.x, rightBox.max.x) + 0.03;
+        // 5. Ancora Faróis Dianteiros simétricos com trava anti-centro (> 35% do comprimento)
+        {
+          let frontX = fullCarBox.max.x + 0.025;
+          let frontY = fullCarBox.min.y + fullCarSize.y * 0.42;
+          let frontLat = fullCarSize.z * 0.34;
+          let frontMidZ = fullCarCenter.z;
+
+          if (headlightMesh) {
+            const hlAllBox = new THREE.Box3().setFromObject(headlightMesh);
+            const hlAllCenter = new THREE.Vector3();
+            hlAllBox.getCenter(hlAllCenter);
+            const { leftBox, rightBox } = splitMeshWorldBoxes(
+              headlightMesh,
+              hlAllCenter.z
+            );
+            if (!leftBox.isEmpty() && !rightBox.isEmpty()) {
+              const lC = new THREE.Vector3();
+              const rC = new THREE.Vector3();
+              leftBox.getCenter(lC);
+              rightBox.getCenter(rC);
+              const candidateX = Math.max(leftBox.max.x, rightBox.max.x) + 0.025;
+              if (Math.abs(candidateX - fullCarCenter.x) > minLenThreshold) {
+                frontX = candidateX;
+                frontY = (lC.y + rC.y) * 0.5;
+                frontMidZ = (lC.z + rC.z) * 0.5;
+                frontLat = Math.max(
+                  0.2,
+                  (Math.abs(lC.z - frontMidZ) + Math.abs(rC.z - frontMidZ)) * 0.5
+                );
+              }
+            }
+          }
 
           frontHaloL.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(frontFaceX, avgY, midZ + halfLat))
+            carRoot.worldToLocal(new THREE.Vector3(frontX, frontY, frontMidZ + frontLat))
           );
           frontHaloR.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(frontFaceX, avgY, midZ - halfLat))
+            carRoot.worldToLocal(new THREE.Vector3(frontX, frontY, frontMidZ - frontLat))
           );
-          const hlScale = Math.max(lS.z * 1.45, 0.36);
-          frontHaloL.scale.set(hlScale, hlScale * 0.72, 1);
-          frontHaloR.scale.set(hlScale, hlScale * 0.72, 1);
+          frontHaloL.scale.set(0.24, 0.16, 1);
+          frontHaloR.scale.set(0.24, 0.16, 1);
 
+          // Plano horizontal à frente do para-choque dianteiro (fora do carBox)
           frontFloorBeam.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(frontFaceX + 0.65, 0.005, midZ))
+            carRoot.worldToLocal(
+              new THREE.Vector3(fullCarBox.max.x + 0.95, 0.01, frontMidZ)
+            )
           );
         }
 
-        // 6. Ancora Lanternas Traseiras simétricas dentro de carRoot
-        if (taillightMesh) {
-          const tlAllBox = new THREE.Box3().setFromObject(taillightMesh);
-          const tlAllCenter = new THREE.Vector3();
-          tlAllBox.getCenter(tlAllCenter);
-          const { leftBox, rightBox } = splitMeshWorldBoxes(
-            taillightMesh,
-            tlAllCenter.z
-          );
-          const lC = new THREE.Vector3();
-          const rC = new THREE.Vector3();
-          const lS = new THREE.Vector3();
-          leftBox.getCenter(lC);
-          rightBox.getCenter(rC);
-          leftBox.getSize(lS);
+        // 6. Ancora Lanternas Traseiras simétricas com trava anti-centro (> 35% do comprimento)
+        {
+          let rearX = fullCarBox.min.x - 0.025;
+          let rearY = fullCarBox.min.y + fullCarSize.y * 0.46;
+          let rearLat = fullCarSize.z * 0.34;
+          let rearMidZ = fullCarCenter.z;
 
-          const midZ = (lC.z + rC.z) * 0.5;
-          const halfLat = (Math.abs(lC.z - midZ) + Math.abs(rC.z - midZ)) * 0.5;
-          const avgY = (lC.y + rC.y) * 0.5;
-          const rearFaceX = Math.min(leftBox.min.x, rightBox.min.x) - 0.03;
+          if (taillightMesh) {
+            const tlAllBox = new THREE.Box3().setFromObject(taillightMesh);
+            const tlAllCenter = new THREE.Vector3();
+            tlAllBox.getCenter(tlAllCenter);
+            const { leftBox, rightBox } = splitMeshWorldBoxes(
+              taillightMesh,
+              tlAllCenter.z
+            );
+            if (!leftBox.isEmpty() && !rightBox.isEmpty()) {
+              const lC = new THREE.Vector3();
+              const rC = new THREE.Vector3();
+              leftBox.getCenter(lC);
+              rightBox.getCenter(rC);
+              const candidateX = Math.min(leftBox.min.x, rightBox.min.x) - 0.025;
+              if (Math.abs(candidateX - fullCarCenter.x) > minLenThreshold) {
+                rearX = candidateX;
+                rearY = (lC.y + rC.y) * 0.5;
+                rearMidZ = (lC.z + rC.z) * 0.5;
+                rearLat = Math.max(
+                  0.2,
+                  (Math.abs(lC.z - rearMidZ) + Math.abs(rC.z - rearMidZ)) * 0.5
+                );
+              }
+            }
+          }
 
           rearHaloL.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(rearFaceX, avgY, midZ + halfLat))
+            carRoot.worldToLocal(new THREE.Vector3(rearX, rearY, rearMidZ + rearLat))
           );
           rearHaloR.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(rearFaceX, avgY, midZ - halfLat))
+            carRoot.worldToLocal(new THREE.Vector3(rearX, rearY, rearMidZ - rearLat))
           );
-          const tlScale = Math.max(lS.z * 1.35, 0.34);
-          rearHaloL.scale.set(tlScale, tlScale * 0.68, 1);
-          rearHaloR.scale.set(tlScale, tlScale * 0.68, 1);
+          rearHaloL.scale.set(0.22, 0.14, 1);
+          rearHaloR.scale.set(0.22, 0.14, 1);
 
+          // Plano horizontal atrás do para-choque traseiro (fora do carBox)
           rearFloorBeam.position.copy(
-            carRoot.worldToLocal(new THREE.Vector3(rearFaceX - 0.55, 0.005, midZ))
+            carRoot.worldToLocal(
+              new THREE.Vector3(fullCarBox.min.x - 0.85, 0.01, rearMidZ)
+            )
           );
+        }
+
+        if (import.meta.env.DEV) {
+          console.info('[Strong3D Lights Check]', {
+            carBoxMin: fullCarBox.min.toArray().map((n) => +n.toFixed(3)),
+            carBoxMax: fullCarBox.max.toArray().map((n) => +n.toFixed(3)),
+            frontHaloL: frontHaloL.position.toArray().map((n) => +n.toFixed(3)),
+            frontHaloR: frontHaloR.position.toArray().map((n) => +n.toFixed(3)),
+            rearHaloL: rearHaloL.position.toArray().map((n) => +n.toFixed(3)),
+            rearHaloR: rearHaloR.position.toArray().map((n) => +n.toFixed(3)),
+            frontFloorBeam: frontFloorBeam.position.toArray().map((n) => +n.toFixed(3)),
+            rearFloorBeam: rearFloorBeam.position.toArray().map((n) => +n.toFixed(3)),
+          });
         }
 
         // 6b. Pivôs das Portas na Dobradiça Dianteira (Coluna A)
