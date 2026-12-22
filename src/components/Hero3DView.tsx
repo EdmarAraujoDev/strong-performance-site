@@ -5,7 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { Flame, Lightbulb, Moon, RotateCw, Sun } from 'lucide-react';
+import { DoorOpen, Flame, Lightbulb, Moon, RotateCw, Sun } from 'lucide-react';
 import { TabId } from '../data/showroomData';
 
 type SnapAngle = 'perfil' | 'frente' | 'traseira' | 'tresquartos';
@@ -84,7 +84,10 @@ function createWheelBlurTexture(): THREE.CanvasTexture {
       ctx.rotate(angle);
       const grad = ctx.createLinearGradient(25, 0, 118, 0);
       grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      grad.addColorStop(0.45, i % 2 === 0 ? 'rgba(210, 215, 222, 0.55)' : 'rgba(90, 96, 108, 0.45)');
+      grad.addColorStop(
+        0.45,
+        i % 2 === 0 ? 'rgba(210, 215, 222, 0.55)' : 'rgba(90, 96, 108, 0.45)'
+      );
       grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -100,6 +103,61 @@ function createWheelBlurTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Percorre os vértices reais de uma malha em coordenadas mundiais e divide
+ * por predicado para obter Box3 exato de sub-componentes (ex: farol esq vs dir,
+ * ou cada uma das 4 rodas quando fundidas em uma única malha).
+ */
+function splitMeshWorldBoxes(
+  mesh: THREE.Mesh,
+  splitZ: number,
+  filterFn?: (v: THREE.Vector3) => boolean
+): { leftBox: THREE.Box3; rightBox: THREE.Box3 } {
+  const leftBox = new THREE.Box3();
+  const rightBox = new THREE.Box3();
+  const posAttr = mesh.geometry?.attributes?.position;
+  if (!posAttr) return { leftBox, rightBox };
+
+  const v = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+    if (filterFn && !filterFn(v)) continue;
+    if (v.z >= splitZ) {
+      leftBox.expandByPoint(v);
+    } else {
+      rightBox.expandByPoint(v);
+    }
+  }
+  return { leftBox, rightBox };
+}
+
+function getWheelQuadrantBoxes(
+  mesh: THREE.Mesh,
+  splitX: number,
+  splitZ: number
+): Record<'FL' | 'FR' | 'RL' | 'RR', THREE.Box3> {
+  const boxes = {
+    FL: new THREE.Box3(),
+    FR: new THREE.Box3(),
+    RL: new THREE.Box3(),
+    RR: new THREE.Box3(),
+  };
+  const posAttr = mesh.geometry?.attributes?.position;
+  if (!posAttr) return boxes;
+
+  const v = new THREE.Vector3();
+  for (let i = 0; i < posAttr.count; i++) {
+    v.fromBufferAttribute(posAttr, i).applyMatrix4(mesh.matrixWorld);
+    const isFront = v.x >= splitX;
+    const isLeft = v.z >= splitZ;
+    if (isFront && isLeft) boxes.FL.expandByPoint(v);
+    else if (isFront && !isLeft) boxes.FR.expandByPoint(v);
+    else if (!isFront && isLeft) boxes.RL.expandByPoint(v);
+    else boxes.RR.expandByPoint(v);
+  }
+  return boxes;
 }
 
 interface SmokeParticle {
@@ -133,14 +191,16 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
   const [activeSnap, setActiveSnap] = useState<SnapAngle>('perfil');
   const [lightsOn, setLightsOn] = useState<boolean>(false);
   const [nightMode, setNightMode] = useState<boolean>(false);
+  const [doorsOpen, setDoorsOpen] = useState<boolean>(false);
+  const [hasDoors, setHasDoors] = useState<boolean>(false);
   const [isAcceleratingUI, setIsAcceleratingUI] = useState<boolean>(false);
 
-  // Refs para ponte React -> Three.js sem recriar cena
   const snapCallbackRef = useRef<((angle: SnapAngle) => void) | null>(null);
   const lightsCallbackRef = useRef<((on: boolean) => void) | null>(null);
   const nightCallbackRef = useRef<((night: boolean) => void) | null>(null);
+  const doorsCallbackRef = useRef<((open: boolean) => void) | null>(null);
   const accelStartRef = useRef<(() => void) | null>(null);
-  const accelStopRef = useRef<(() => void) | null>(null);
+  const accelStopRef = useRef<((tap?: boolean) => void) | null>(null);
   const pointerDownTimeRef = useRef<number>(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -154,7 +214,7 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     let lastFrameTime = performance.now();
 
     const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || 440;
+    const height = container.clientHeight || 420;
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -221,16 +281,15 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     shadowPlane.position.y = 0.005;
     scene.add(shadowPlane);
 
-    // Grupo principal do carro para micro-vibração e squat
-    const carRig = new THREE.Group();
-    scene.add(carRig);
+    // carRoot: raiz física do veículo (inclui chassi, faróis, lanternas, discos e pivôs)
+    const carRoot = new THREE.Group();
+    scene.add(carRoot);
 
-    // Texturas compartilhadas leves para luzes, blur e fumaça
     const haloTex = createRadialHaloTexture();
     const smokeTex = createSmokeTexture();
     const blurTex = createWheelBlurTexture();
 
-    // Halos de faróis e lanternas + reflexo no piso
+    // Halos de faróis e lanternas (filhos diretos de carRoot)
     const frontHaloMat = new THREE.SpriteMaterial({
       map: haloTex,
       color: 0xe8f4ff,
@@ -252,15 +311,11 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     const frontHaloR = new THREE.Sprite(frontHaloMat);
     const rearHaloL = new THREE.Sprite(rearHaloMat);
     const rearHaloR = new THREE.Sprite(rearHaloMat);
-    frontHaloL.scale.set(0.62, 0.42, 1);
-    frontHaloR.scale.set(0.62, 0.42, 1);
-    rearHaloL.scale.set(0.55, 0.35, 1);
-    rearHaloR.scale.set(0.55, 0.35, 1);
     frontHaloL.visible = false;
     frontHaloR.visible = false;
     rearHaloL.visible = false;
     rearHaloR.visible = false;
-    carRig.add(frontHaloL, frontHaloR, rearHaloL, rearHaloR);
+    carRoot.add(frontHaloL, frontHaloR, rearHaloL, rearHaloR);
 
     const floorBeamGeo = new THREE.PlaneGeometry(2.2, 1.5);
     const frontFloorMat = new THREE.MeshBasicMaterial({
@@ -281,17 +336,15 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     });
     const frontFloorBeam = new THREE.Mesh(floorBeamGeo, frontFloorMat);
     frontFloorBeam.rotation.x = -Math.PI / 2;
-    frontFloorBeam.position.set(2.4, 0.01, 0);
     frontFloorBeam.visible = false;
 
     const rearFloorBeam = new THREE.Mesh(floorBeamGeo, rearFloorMat);
     rearFloorBeam.rotation.x = -Math.PI / 2;
-    rearFloorBeam.position.set(-2.2, 0.01, 0);
     rearFloorBeam.visible = false;
-    scene.add(frontFloorBeam, rearFloorBeam);
+    carRoot.add(frontFloorBeam, rearFloorBeam);
 
-    // Discos de fallback para motion blur das rodas traseiras
-    const blurGeo = new THREE.CircleGeometry(0.32, 24);
+    // Discos de motion blur para rodas traseiras (fallback quando malha é única)
+    const blurGeo = new THREE.CircleGeometry(1, 28);
     const blurMat = new THREE.MeshBasicMaterial({
       map: blurTex,
       transparent: true,
@@ -305,7 +358,7 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     rearBlurR.rotation.y = Math.PI / 2;
     rearBlurL.visible = false;
     rearBlurR.visible = false;
-    carRig.add(rearBlurL, rearBlurR);
+    carRoot.add(rearBlurL, rearBlurR);
 
     // Object Pool fixo para fumaça (16 escape + 28 pneus traseiros = 44 sprites)
     const smokePool: SmokeParticle[] = [];
@@ -339,31 +392,36 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       });
     }
 
-    // Estado de animação
     let loadedModel: THREE.Object3D | null = null;
-    const rearWheelPivots: THREE.Group[] = [];
-    let useFallbackWheelBlur = false;
+    const wheelPivots: THREE.Group[] = [];
+    let useMergedWheelBlur = false;
     const lightMaterialRecords: LightMaterialRecord[] = [];
-    let carFrontSign = 1; // +1 = frente em +X, -1 = frente em -X
+    const clonedLightMaterials: THREE.MeshStandardMaterial[] = [];
+    let leftDoorPivot: THREE.Group | null = null;
+    let rightDoorPivot: THREE.Group | null = null;
+    let doorCurrentAngle = 0;
+    let doorTargetAngle = 0;
+    const carFrontSign = 1; // Auditoria confirmou: frente em +X, traseira em -X, largura em Z
     let baseCamDist = width < 640 ? 6.6 : 5.3;
-    let baseTargetY = 0.42;
+    let baseTargetY = 0.55;
 
-    // Snap camera glide state
     let snapAnimating = false;
     const snapTargetPos = new THREE.Vector3();
 
-    // Acceleration & smoke state
     let isHoldingAccel = false;
     let autoPeakTimer = 0;
-    let accelLevel = 0; // 0..1
-    let wheelSpeed = 0;
+    let accelLevel = 0;
     let exhaustSpawnAccum = 0;
     let tireSpawnAccum = 0;
-    let exhaustOrigin = new THREE.Vector3(-1.85, 0.24, 0.42);
-    let rearTireLOrigin = new THREE.Vector3(-1.25, 0.1, 0.78);
-    let rearTireROrigin = new THREE.Vector3(-1.25, 0.1, -0.78);
     let isNight = false;
     let areLightsOn = false;
+
+    // Emissores ancorados em coordenadas locais de carRoot (calculados por Box3 real)
+    const exhaustEmitterL = new THREE.Vector3(-1.75, 0.22, 0.4);
+    const exhaustEmitterR = new THREE.Vector3(-1.75, 0.22, -0.4);
+    const tireEmitterL = new THREE.Vector3(-1.2, 0.07, 0.72);
+    const tireEmitterR = new THREE.Vector3(-1.2, 0.07, -0.72);
+    const tempWorldVec = new THREE.Vector3();
 
     const prevCamPos = new THREE.Vector3();
     const prevCamQuat = new THREE.Quaternion();
@@ -374,33 +432,38 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         if (!p.active && p.kind === kind) {
           p.active = true;
           p.age = 0;
-          const sideSign = Math.random() > 0.5 ? 1 : -1;
+          const isLeft = Math.random() > 0.5;
           if (kind === 'exhaust') {
+            tempWorldVec
+              .copy(isLeft ? exhaustEmitterL : exhaustEmitterR)
+              .applyMatrix4(carRoot.matrixWorld);
             p.life = 0.7 + Math.random() * 0.45;
             p.sprite.position.set(
-              exhaustOrigin.x,
-              exhaustOrigin.y + (Math.random() - 0.5) * 0.04,
-              exhaustOrigin.z * sideSign + (Math.random() - 0.5) * 0.06
+              tempWorldVec.x,
+              tempWorldVec.y + (Math.random() - 0.5) * 0.03,
+              tempWorldVec.z + (Math.random() - 0.5) * 0.04
             );
             p.vx = -carFrontSign * (1.2 + Math.random() * 0.8);
-            p.vy = 0.22 + Math.random() * 0.2;
-            p.vz = (Math.random() - 0.5) * 0.22;
-            p.startScale = 0.16;
-            p.endScale = 0.68 + Math.random() * 0.25;
+            p.vy = 0.2 + Math.random() * 0.18;
+            p.vz = (Math.random() - 0.5) * 0.18;
+            p.startScale = 0.14;
+            p.endScale = 0.62 + Math.random() * 0.22;
             p.maxOpacity = isNight ? 0.34 : 0.42;
           } else {
-            const origin = sideSign > 0 ? rearTireLOrigin : rearTireROrigin;
-            p.life = 0.95 + Math.random() * 0.55;
+            tempWorldVec
+              .copy(isLeft ? tireEmitterL : tireEmitterR)
+              .applyMatrix4(carRoot.matrixWorld);
+            p.life = 0.95 + Math.random() * 0.5;
             p.sprite.position.set(
-              origin.x + (Math.random() - 0.5) * 0.16,
-              origin.y + Math.random() * 0.08,
-              origin.z + (Math.random() - 0.5) * 0.14
+              tempWorldVec.x + (Math.random() - 0.5) * 0.12,
+              tempWorldVec.y + Math.random() * 0.06,
+              tempWorldVec.z + (Math.random() - 0.5) * 0.1
             );
-            p.vx = -carFrontSign * (0.9 + Math.random() * 0.75);
-            p.vy = 0.38 + Math.random() * 0.32;
-            p.vz = sideSign * (0.12 + Math.random() * 0.22);
-            p.startScale = 0.24;
-            p.endScale = 1.05 + Math.random() * 0.4;
+            p.vx = -carFrontSign * (0.9 + Math.random() * 0.7);
+            p.vy = 0.34 + Math.random() * 0.28;
+            p.vz = (isLeft ? 1 : -1) * (0.08 + Math.random() * 0.16);
+            p.startScale = 0.22;
+            p.endScale = 0.95 + Math.random() * 0.35;
             p.maxOpacity = isNight ? 0.42 : 0.52;
           }
           p.sprite.scale.setScalar(p.startScale);
@@ -439,10 +502,21 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
 
       controls.update();
 
-      // Atualiza aceleração
       if (autoPeakTimer > 0) {
         autoPeakTimer = Math.max(0, autoPeakTimer - delta);
       }
+
+      // Animação suave das portas (sobe/desce sob demanda)
+      let doorsAnimating = false;
+      if (Math.abs(doorCurrentAngle - doorTargetAngle) >= 0.001) {
+        doorCurrentAngle +=
+          (doorTargetAngle - doorCurrentAngle) * Math.min(1, delta * 7.5);
+        doorsAnimating = true;
+      } else {
+        doorCurrentAngle = doorTargetAngle;
+      }
+      if (leftDoorPivot) leftDoorPivot.rotation.y = doorCurrentAngle;
+      if (rightDoorPivot) rightDoorPivot.rotation.y = -doorCurrentAngle;
       const accelerating = isHoldingAccel || autoPeakTimer > 0;
       const targetAccel = accelerating ? 1 : 0;
       const accelRate = accelerating ? 3.8 : 1.75;
@@ -451,35 +525,35 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         accelLevel = 0;
       }
 
-      wheelSpeed = accelLevel * 28;
+      const wheelSpeed = accelLevel * 28;
       if (wheelSpeed > 0.02) {
-        if (useFallbackWheelBlur) {
-          blurMat.opacity = Math.min(0.7, accelLevel * 0.7);
+        if (useMergedWheelBlur) {
+          blurMat.opacity = Math.min(0.72, accelLevel * 0.72);
           rearBlurL.visible = true;
           rearBlurR.visible = true;
           rearBlurL.rotation.z -= carFrontSign * wheelSpeed * delta;
           rearBlurR.rotation.z -= carFrontSign * wheelSpeed * delta;
         } else {
-          for (let i = 0; i < rearWheelPivots.length; i++) {
-            rearWheelPivots[i].rotation.z -= carFrontSign * wheelSpeed * delta;
+          for (let i = 0; i < wheelPivots.length; i++) {
+            wheelPivots[i].rotation.z -= carFrontSign * wheelSpeed * delta;
           }
         }
 
-        // Micro-vibração e leve agachada traseira (squat)
-        const vib = Math.sin(now * 0.065) * 0.0022 * accelLevel;
-        carRig.position.y = -0.012 * accelLevel + vib;
-        carRig.rotation.z = carFrontSign * 0.014 * accelLevel;
+        const vib = Math.sin(now * 0.065) * 0.002 * accelLevel;
+        carRoot.position.y = -0.01 * accelLevel + vib;
+        carRoot.rotation.z = carFrontSign * 0.012 * accelLevel;
+        carRoot.updateMatrixWorld(true);
       } else {
-        if (useFallbackWheelBlur) {
+        if (useMergedWheelBlur) {
           blurMat.opacity = 0;
           rearBlurL.visible = false;
           rearBlurR.visible = false;
         }
-        carRig.position.y = 0;
-        carRig.rotation.z = 0;
+        carRoot.position.y = 0;
+        carRoot.rotation.z = 0;
+        carRoot.updateMatrixWorld(true);
       }
 
-      // Emissão de fumaça quando acelerando acima de 20%
       if (accelLevel > 0.2) {
         exhaustSpawnAccum += delta * (12 * accelLevel);
         tireSpawnAccum += delta * (20 * accelLevel);
@@ -493,7 +567,6 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         }
       }
 
-      // Atualiza pool de fumaça
       let activeSmokeCount = 0;
       for (let i = 0; i < smokePool.length; i++) {
         const p = smokePool[i];
@@ -526,6 +599,7 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         isInteracting ||
         camMoved ||
         snapAnimating ||
+        doorsAnimating ||
         accelerating ||
         accelLevel > 0.002 ||
         activeSmokeCount > 0
@@ -544,19 +618,18 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       }
     };
 
-    // Callbacks para controles UI
     snapCallbackRef.current = (angle: SnapAngle) => {
       const dist = baseCamDist;
       if (angle === 'perfil') {
-        snapTargetPos.set(0, baseTargetY + 0.55, dist);
+        snapTargetPos.set(0, baseTargetY + 0.45, dist);
       } else if (angle === 'frente') {
-        snapTargetPos.set(carFrontSign * dist, baseTargetY + 0.42, 0.01);
+        snapTargetPos.set(carFrontSign * dist, baseTargetY + 0.35, 0.01);
       } else if (angle === 'traseira') {
-        snapTargetPos.set(-carFrontSign * dist, baseTargetY + 0.45, 0.01);
+        snapTargetPos.set(-carFrontSign * dist, baseTargetY + 0.38, 0.01);
       } else {
         snapTargetPos.set(
           carFrontSign * dist * 0.72,
-          baseTargetY + 0.65,
+          baseTargetY + 0.55,
           dist * 0.72
         );
       }
@@ -573,8 +646,8 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       frontFloorBeam.visible = on;
       rearFloorBeam.visible = on;
 
-      frontHaloMat.opacity = on ? (isNight ? 0.92 : 0.62) : 0;
-      rearHaloMat.opacity = on ? (isNight ? 0.92 : 0.65) : 0;
+      frontHaloMat.opacity = on ? (isNight ? 0.92 : 0.65) : 0;
+      rearHaloMat.opacity = on ? (isNight ? 0.92 : 0.68) : 0;
       frontFloorMat.opacity = on ? (isNight ? 0.34 : 0.12) : 0;
       rearFloorMat.opacity = on ? (isNight ? 0.28 : 0.1) : 0;
 
@@ -582,14 +655,22 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         const rec = lightMaterialRecords[i];
         if (on) {
           rec.material.emissive.setHex(
-            rec.kind === 'headlight' ? 0xe8f4ff : 0xff1e33
+            rec.kind === 'headlight' ? 0xe6f2ff : 0xff1a1a
           );
-          rec.material.emissiveIntensity = rec.kind === 'headlight' ? 3.2 : 2.8;
+          rec.material.emissiveIntensity = rec.kind === 'headlight' ? 3.0 : 2.8;
+          rec.material.toneMapped = false;
         } else {
           rec.material.emissive.setHex(rec.baseEmissiveHex);
           rec.material.emissiveIntensity = rec.baseEmissiveIntensity;
+          rec.material.toneMapped = true;
         }
+        rec.material.needsUpdate = true;
       }
+      requestRender();
+    };
+
+    doorsCallbackRef.current = (open: boolean) => {
+      doorTargetAngle = open ? THREE.MathUtils.degToRad(58) : 0;
       requestRender();
     };
 
@@ -600,8 +681,8 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       fillLight.intensity = night ? 0.45 : 0.7;
       renderer.toneMappingExposure = night ? 0.96 : 1.08;
       if (areLightsOn) {
-        frontHaloMat.opacity = night ? 0.92 : 0.62;
-        rearHaloMat.opacity = night ? 0.92 : 0.65;
+        frontHaloMat.opacity = night ? 0.92 : 0.65;
+        rearHaloMat.opacity = night ? 0.92 : 0.68;
         frontFloorMat.opacity = night ? 0.34 : 0.12;
         rearFloorMat.opacity = night ? 0.28 : 0.1;
       }
@@ -685,136 +766,388 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         const model = gltf.scene;
         loadedModel = model;
 
-        const box = new THREE.Box3().setFromObject(model);
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        box.getSize(size);
-        box.getCenter(center);
-
-        const maxDim = Math.max(size.x, size.y, size.z) || 1;
-        const targetLength = 3.9;
-        const scale = targetLength / maxDim;
-        model.scale.setScalar(scale);
-
-        box.setFromObject(model);
-        box.getCenter(center);
-        box.getSize(size);
-
-        model.position.x -= center.x;
-        model.position.z -= center.z;
-        model.position.y -= box.min.y;
-
-        // Garante perfil lateral (comprimento ao longo do eixo X)
-        if (size.z > size.x) {
+        // 1. Escala normalizada e orientação lateral (rotaciona ANTES de centralizar!)
+        const rawBox = new THREE.Box3().setFromObject(model);
+        const rawSize = new THREE.Vector3();
+        rawBox.getSize(rawSize);
+        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z) || 1;
+        model.scale.setScalar(3.9 / maxDim);
+        if (rawSize.z > rawSize.x) {
           model.rotation.y = Math.PI / 2;
         }
-
-        carRig.add(model);
         model.updateMatrixWorld(true);
 
-        const finalBox = new THREE.Box3().setFromObject(model);
-        const finalSize = new THREE.Vector3();
-        finalBox.getSize(finalSize);
-        carFrontSign = 1;
+        const orientedBox = new THREE.Box3().setFromObject(model);
+        const orientedCenter = new THREE.Vector3();
+        orientedBox.getCenter(orientedCenter);
 
-        const halfLen = finalSize.x * 0.5;
-        const halfWid = finalSize.z * 0.5;
+        model.position.x -= orientedCenter.x;
+        model.position.z -= orientedCenter.z;
+        carRoot.add(model);
+        carRoot.updateMatrixWorld(true);
 
-        // Posiciona halos e feixes no piso proporcionalmente ao chassi
-        frontHaloL.position.set(carFrontSign * (halfLen - 0.08), 0.56, halfWid * 0.62);
-        frontHaloR.position.set(carFrontSign * (halfLen - 0.08), 0.56, -halfWid * 0.62);
-        rearHaloL.position.set(-carFrontSign * (halfLen - 0.06), 0.64, halfWid * 0.62);
-        rearHaloR.position.set(-carFrontSign * (halfLen - 0.06), 0.64, -halfWid * 0.62);
+        // 2. Localiza malhas reais de rodas, pinças (fixas), faróis, lanternas e escapes
+        type Quadrant = 'FL' | 'FR' | 'RL' | 'RR';
+        const tireRegex = /^tire/i;
+        const rotatingWheelRegex = /^(tire|Rim|brake disc)/i;
+        const caliperRegex = /^Brake/i;
 
-        frontFloorBeam.position.set(carFrontSign * (halfLen + 0.7), 0.01, 0);
-        rearFloorBeam.position.set(-carFrontSign * (halfLen + 0.55), 0.01, 0);
+        const allTireMeshes: THREE.Mesh[] = [];
+        const rotatingWheelMeshes: THREE.Mesh[] = [];
+        const driverDoorMeshes: THREE.Mesh[] = [];
+        const passengerDoorMeshes: THREE.Mesh[] = [];
+        let bodyMesh: THREE.Mesh | null = null;
+        let headlightMesh: THREE.Mesh | null = null;
+        let taillightMesh: THREE.Mesh | null = null;
+        let exhaustMesh: THREE.Mesh | null = null;
 
-        exhaustOrigin.set(-carFrontSign * (halfLen - 0.05), 0.24, halfWid * 0.44);
-        rearTireLOrigin.set(-carFrontSign * (halfLen * 0.58), 0.08, halfWid * 0.86);
-        rearTireROrigin.set(-carFrontSign * (halfLen * 0.58), 0.08, -halfWid * 0.86);
-
-        // Detecção automática de rodas e faróis/lanternas
-        const candidateWheels: THREE.Object3D[] = [];
-        const wheelRegex = /(wheel|tire|pneu|roda|rim)/i;
-        const caliperRegex = /(caliper|pinca|pinça|brake|disc|disco)/i;
-        const headlightRegex = /(headlight|farol|head_light|front_light|drl)/i;
-        const taillightRegex = /(taillight|lanterna|tail_light|rear_light|brake_light)/i;
+        // Helper para clonar material antes de aplicar emissivo (nunca vaza para outras peças!)
+        const registerLightMaterial = (
+          obj: THREE.Mesh,
+          kind: 'headlight' | 'taillight'
+        ) => {
+          const cloneAndTrack = (m: THREE.Material) => {
+            if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+            const cloned = m.clone();
+            clonedLightMaterials.push(cloned);
+            lightMaterialRecords.push({
+              material: cloned,
+              baseEmissiveIntensity: cloned.emissiveIntensity,
+              baseEmissiveHex: cloned.emissive.getHex(),
+              kind,
+            });
+            return cloned;
+          };
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map(cloneAndTrack);
+          } else if (obj.material) {
+            obj.material = cloneAndTrack(obj.material);
+          }
+        };
 
         model.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
           const name = obj.name || '';
+
+          if (tireRegex.test(name)) allTireMeshes.push(obj);
+          if (rotatingWheelRegex.test(name) && !caliperRegex.test(name)) {
+            rotatingWheelMeshes.push(obj);
+          }
+          if (/^Driver_Door/i.test(name)) driverDoorMeshes.push(obj);
+          if (/^Passenger_Door/i.test(name)) passengerDoorMeshes.push(obj);
+
+          if (name.startsWith('Body_Material #692')) bodyMesh = obj;
+
           if (
-            obj instanceof THREE.Mesh &&
-            wheelRegex.test(name) &&
-            !caliperRegex.test(name)
+            name.startsWith('headlight_Material #701') ||
+            name.startsWith('headlight_Material #707') ||
+            name.startsWith('headlight_Material #708') ||
+            name.startsWith('glsslight_Material #161') ||
+            name.startsWith('glsslight_Material #718') ||
+            name.startsWith('glsslight001_Material #161') ||
+            name.startsWith('glsslight001_Material #718')
           ) {
-            candidateWheels.push(obj);
+            if (name.startsWith('headlight_Material #701') || !headlightMesh) {
+              headlightMesh = obj;
+            }
+            registerLightMaterial(obj, 'headlight');
           }
 
-          if (obj instanceof THREE.Mesh) {
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            mats.forEach((m) => {
-              if (m instanceof THREE.MeshStandardMaterial) {
-                if (headlightRegex.test(name) || headlightRegex.test(m.name)) {
-                  lightMaterialRecords.push({
-                    material: m,
-                    baseEmissiveIntensity: m.emissiveIntensity,
-                    baseEmissiveHex: m.emissive.getHex(),
-                    kind: 'headlight',
-                  });
-                } else if (taillightRegex.test(name) || taillightRegex.test(m.name)) {
-                  lightMaterialRecords.push({
-                    material: m,
-                    baseEmissiveIntensity: m.emissiveIntensity,
-                    baseEmissiveHex: m.emissive.getHex(),
-                    kind: 'taillight',
-                  });
-                }
-              }
-            });
+          if (
+            name.startsWith('tail_Material #279') ||
+            name.startsWith('tailpiece_Material #739') ||
+            name.startsWith('tailpiece_Material #740')
+          ) {
+            if (name.startsWith('tail_Material #279')) taillightMesh = obj;
+            registerLightMaterial(obj, 'taillight');
           }
+
+          if (name.startsWith('exhausts_Material #698')) exhaustMesh = obj;
         });
 
-        // Separa rodas traseiras e ajusta pivô real via Box3 + Group.attach()
-        const rearCandidates = candidateWheels.filter((w) => {
-          const wBox = new THREE.Box3().setFromObject(w);
-          const wCenter = new THREE.Vector3();
-          wBox.getCenter(wCenter);
-          return carFrontSign > 0 ? wCenter.x < 0 : wCenter.x > 0;
-        });
-
-        if (rearCandidates.length >= 2) {
-          rearCandidates.forEach((w) => {
-            const parent = w.parent;
-            if (!parent) return;
-            const wBox = new THREE.Box3().setFromObject(w);
-            const wCenter = new THREE.Vector3();
-            wBox.getCenter(wCenter);
-
-            const pivot = new THREE.Group();
-            pivot.position.copy(wCenter);
-            carRig.add(pivot);
-            pivot.attach(w);
-            rearWheelPivots.push(pivot);
-          });
+        // 3. Apoia os pneus exatamente em y = 0
+        if (allTireMeshes.length > 0) {
+          const allTiresBox = new THREE.Box3();
+          allTireMeshes.forEach((m) => allTiresBox.expandByObject(m));
+          model.position.y -= allTiresBox.min.y;
         } else {
-          // Fallback automático: discos circulares rente à face externa das rodas traseiras
-          useFallbackWheelBlur = true;
-          const wheelX = -carFrontSign * (halfLen * 0.575);
-          const wheelY = finalSize.y * 0.27;
-          const wheelZ = halfWid * 0.92;
-          rearBlurL.position.set(wheelX, wheelY, wheelZ);
-          rearBlurR.position.set(wheelX, wheelY, -wheelZ);
+          const fallbackBox = new THREE.Box3().setFromObject(model);
+          model.position.y -= fallbackBox.min.y;
+        }
+        carRoot.updateMatrixWorld(true);
+
+        // Centro e dimensões reais do chassi
+        const carBox = new THREE.Box3().setFromObject(bodyMesh ?? model);
+        const carCenter = new THREE.Vector3();
+        const carSize = new THREE.Vector3();
+        carBox.getCenter(carCenter);
+        carBox.getSize(carSize);
+
+        // 4. Reparenting seguro das 4 rodas (FL, FR, RL, RR) com wheelPivot.attach()
+        const quadMeshes: Record<Quadrant, THREE.Mesh[]> = {
+          FL: [],
+          FR: [],
+          RL: [],
+          RR: [],
+        };
+        const quadTireBoxes: Record<Quadrant, THREE.Box3> = {
+          FL: new THREE.Box3(),
+          FR: new THREE.Box3(),
+          RL: new THREE.Box3(),
+          RR: new THREE.Box3(),
+        };
+
+        rotatingWheelMeshes.forEach((mesh) => {
+          const mb = new THREE.Box3().setFromObject(mesh);
+          const mc = new THREE.Vector3();
+          const ms = new THREE.Vector3();
+          mb.getCenter(mc);
+          mb.getSize(ms);
+          // Ignora se for malha única gigante abrangendo todo o carro
+          if (ms.x > 1.2 || ms.z > 1.2) return;
+
+          const q: Quadrant =
+            mc.x >= carCenter.x
+              ? mc.z >= carCenter.z
+                ? 'FL'
+                : 'FR'
+              : mc.z >= carCenter.z
+              ? 'RL'
+              : 'RR';
+          quadMeshes[q].push(mesh);
+          if (tireRegex.test(mesh.name || '')) {
+            quadTireBoxes[q].union(mb);
+          }
+        });
+
+        const hasSeparate4Wheels =
+          quadMeshes.RL.length > 0 &&
+          quadMeshes.RR.length > 0 &&
+          !quadTireBoxes.RL.isEmpty() &&
+          !quadTireBoxes.RR.isEmpty();
+
+        if (hasSeparate4Wheels) {
+          useMergedWheelBlur = false;
+          (['FL', 'FR', 'RL', 'RR'] as Quadrant[]).forEach((q) => {
+            if (quadMeshes[q].length === 0 || quadTireBoxes[q].isEmpty()) return;
+            const worldCenter = new THREE.Vector3();
+            quadTireBoxes[q].getCenter(worldCenter);
+            const localCenter = carRoot.worldToLocal(worldCenter.clone());
+
+            const wheelPivot = new THREE.Group();
+            wheelPivot.name = `wheelPivot_${q}`;
+            wheelPivot.position.copy(localCenter);
+            carRoot.add(wheelPivot);
+            wheelPivot.updateMatrixWorld(true);
+
+            quadMeshes[q].forEach((m) => wheelPivot.attach(m));
+            // Gira fortemente as rodas traseiras (e acompanha nas dianteiras)
+            if (q === 'RL' || q === 'RR') {
+              wheelPivots.push(wheelPivot);
+            }
+          });
+
+          // Ancora emissores de fumaça na base traseira real dos pneus RL e RR
+          const rlC = new THREE.Vector3();
+          const rrC = new THREE.Vector3();
+          const rlS = new THREE.Vector3();
+          const rrS = new THREE.Vector3();
+          quadTireBoxes.RL.getCenter(rlC);
+          quadTireBoxes.RR.getCenter(rrC);
+          quadTireBoxes.RL.getSize(rlS);
+          quadTireBoxes.RR.getSize(rrS);
+          const rlRadius = rlS.y * 0.5;
+          const rrRadius = rrS.y * 0.5;
+
+          tireEmitterL.copy(
+            carRoot.worldToLocal(
+              new THREE.Vector3(rlC.x - rlRadius * 0.65, quadTireBoxes.RL.min.y + 0.06, rlC.z)
+            )
+          );
+          tireEmitterR.copy(
+            carRoot.worldToLocal(
+              new THREE.Vector3(rrC.x - rrRadius * 0.65, quadTireBoxes.RR.min.y + 0.06, rrC.z)
+            )
+          );
+        } else if (allTireMeshes.length > 0) {
+          // Fallback automático apenas se rodas estiverem fundidas em uma única malha
+          useMergedWheelBlur = true;
+          const quads = getWheelQuadrantBoxes(allTireMeshes[0], carCenter.x, carCenter.z);
+          const rlC = new THREE.Vector3();
+          const rrC = new THREE.Vector3();
+          const rlS = new THREE.Vector3();
+          const rrS = new THREE.Vector3();
+          quads.RL.getCenter(rlC);
+          quads.RR.getCenter(rrC);
+          quads.RL.getSize(rlS);
+          quads.RR.getSize(rrS);
+          const rlRadius = Math.max(rlS.y * 0.44, 0.22);
+          const rrRadius = Math.max(rrS.y * 0.44, 0.22);
+
+          rearBlurL.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(rlC.x, rlC.y, quads.RL.max.z + 0.005))
+          );
+          rearBlurL.scale.setScalar(rlRadius);
+          rearBlurR.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(rrC.x, rrC.y, quads.RR.min.z - 0.005))
+          );
+          rearBlurR.scale.setScalar(rrRadius);
+
+          tireEmitterL.copy(
+            carRoot.worldToLocal(
+              new THREE.Vector3(rlC.x - rlRadius * 0.6, quads.RL.min.y + 0.06, rlC.z)
+            )
+          );
+          tireEmitterR.copy(
+            carRoot.worldToLocal(
+              new THREE.Vector3(rrC.x - rrRadius * 0.6, quads.RR.min.y + 0.06, rrC.z)
+            )
+          );
         }
 
-        // Sombra estática proporcional
-        const finalWidth = Math.max(finalSize.x, finalSize.z);
-        const finalDepth = Math.min(finalSize.x, finalSize.z);
-        shadowPlane.scale.set(finalWidth / 4.2, finalDepth / 1.9, 1);
+        // 5. Ancora Faróis Dianteiros simétricos dentro de carRoot
+        if (headlightMesh) {
+          const hlAllBox = new THREE.Box3().setFromObject(headlightMesh);
+          const hlAllCenter = new THREE.Vector3();
+          hlAllBox.getCenter(hlAllCenter);
+          const { leftBox, rightBox } = splitMeshWorldBoxes(
+            headlightMesh,
+            hlAllCenter.z
+          );
+          const lC = new THREE.Vector3();
+          const rC = new THREE.Vector3();
+          const lS = new THREE.Vector3();
+          leftBox.getCenter(lC);
+          rightBox.getCenter(rC);
+          leftBox.getSize(lS);
 
-        baseTargetY = finalSize.y * 0.45;
-        controls.target.set(0, baseTargetY, 0);
+          const midZ = (lC.z + rC.z) * 0.5;
+          const halfLat = (Math.abs(lC.z - midZ) + Math.abs(rC.z - midZ)) * 0.5;
+          const avgY = (lC.y + rC.y) * 0.5;
+          const frontFaceX = Math.max(leftBox.max.x, rightBox.max.x) + 0.03;
+
+          frontHaloL.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(frontFaceX, avgY, midZ + halfLat))
+          );
+          frontHaloR.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(frontFaceX, avgY, midZ - halfLat))
+          );
+          const hlScale = Math.max(lS.z * 1.45, 0.36);
+          frontHaloL.scale.set(hlScale, hlScale * 0.72, 1);
+          frontHaloR.scale.set(hlScale, hlScale * 0.72, 1);
+
+          frontFloorBeam.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(frontFaceX + 0.65, 0.005, midZ))
+          );
+        }
+
+        // 6. Ancora Lanternas Traseiras simétricas dentro de carRoot
+        if (taillightMesh) {
+          const tlAllBox = new THREE.Box3().setFromObject(taillightMesh);
+          const tlAllCenter = new THREE.Vector3();
+          tlAllBox.getCenter(tlAllCenter);
+          const { leftBox, rightBox } = splitMeshWorldBoxes(
+            taillightMesh,
+            tlAllCenter.z
+          );
+          const lC = new THREE.Vector3();
+          const rC = new THREE.Vector3();
+          const lS = new THREE.Vector3();
+          leftBox.getCenter(lC);
+          rightBox.getCenter(rC);
+          leftBox.getSize(lS);
+
+          const midZ = (lC.z + rC.z) * 0.5;
+          const halfLat = (Math.abs(lC.z - midZ) + Math.abs(rC.z - midZ)) * 0.5;
+          const avgY = (lC.y + rC.y) * 0.5;
+          const rearFaceX = Math.min(leftBox.min.x, rightBox.min.x) - 0.03;
+
+          rearHaloL.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(rearFaceX, avgY, midZ + halfLat))
+          );
+          rearHaloR.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(rearFaceX, avgY, midZ - halfLat))
+          );
+          const tlScale = Math.max(lS.z * 1.35, 0.34);
+          rearHaloL.scale.set(tlScale, tlScale * 0.68, 1);
+          rearHaloR.scale.set(tlScale, tlScale * 0.68, 1);
+
+          rearFloorBeam.position.copy(
+            carRoot.worldToLocal(new THREE.Vector3(rearFaceX - 0.55, 0.005, midZ))
+          );
+        }
+
+        // 6b. Pivôs das Portas na Dobradiça Dianteira (Coluna A)
+        const setupDoorPivot = (meshes: THREE.Mesh[], side: 'left' | 'right') => {
+          if (meshes.length === 0) return null;
+          const doorBox = new THREE.Box3();
+          meshes.forEach((m) => doorBox.expandByObject(m));
+          const doorCenter = new THREE.Vector3();
+          doorBox.getCenter(doorCenter);
+
+          const hingeWorld = new THREE.Vector3(
+            doorBox.max.x - 0.04,
+            doorCenter.y,
+            side === 'left' ? doorBox.max.z - 0.02 : doorBox.min.z + 0.02
+          );
+          const pivot = new THREE.Group();
+          pivot.name = side === 'left' ? 'leftDoorPivot' : 'rightDoorPivot';
+          pivot.position.copy(carRoot.worldToLocal(hingeWorld));
+          carRoot.add(pivot);
+          pivot.updateMatrixWorld(true);
+          meshes.forEach((m) => pivot.attach(m));
+          return pivot;
+        };
+
+        if (driverDoorMeshes.length > 0 || passengerDoorMeshes.length > 0) {
+          const d1Box = new THREE.Box3();
+          driverDoorMeshes.forEach((m) => d1Box.expandByObject(m));
+          const d1Center = new THREE.Vector3();
+          if (!d1Box.isEmpty()) d1Box.getCenter(d1Center);
+
+          const isDriverLeft = d1Center.z >= carCenter.z;
+          leftDoorPivot = setupDoorPivot(
+            isDriverLeft ? driverDoorMeshes : passengerDoorMeshes,
+            'left'
+          );
+          rightDoorPivot = setupDoorPivot(
+            isDriverLeft ? passengerDoorMeshes : driverDoorMeshes,
+            'right'
+          );
+          if (leftDoorPivot || rightDoorPivot) {
+            setHasDoors(true);
+          }
+        }
+
+        // 7. Ancora Emissores de Escape na região inferior traseira real
+        if (exhaustMesh) {
+          const { leftBox, rightBox } = splitMeshWorldBoxes(
+            exhaustMesh,
+            carCenter.z,
+            (v) => v.x < carCenter.x - 1.2 && v.y < 0.55
+          );
+          if (!leftBox.isEmpty() && !rightBox.isEmpty()) {
+            const lC = new THREE.Vector3();
+            const rC = new THREE.Vector3();
+            leftBox.getCenter(lC);
+            rightBox.getCenter(rC);
+            exhaustEmitterL.copy(
+              carRoot.worldToLocal(new THREE.Vector3(leftBox.min.x - 0.03, lC.y, lC.z))
+            );
+            exhaustEmitterR.copy(
+              carRoot.worldToLocal(new THREE.Vector3(rightBox.min.x - 0.03, rC.y, rC.z))
+            );
+          }
+        }
+
+        // Sombra estática proporcional ao corpo do carro
+        shadowPlane.position.set(carCenter.x, 0.005, carCenter.z);
+        shadowPlane.scale.set(carSize.x / 4.1, carSize.z / 1.85, 1);
+
+        baseTargetY = carCenter.y * 0.88;
+        controls.target.set(carCenter.x, baseTargetY, carCenter.z);
         baseCamDist = width < 640 ? 6.6 : 5.3;
-        camera.position.set(0, baseTargetY + 0.55, baseCamDist);
+        camera.position.set(carCenter.x, baseTargetY + 0.45, baseCamDist);
         controls.update();
 
         renderer.compile(scene, camera);
@@ -850,6 +1183,7 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
       dracoLoader.dispose();
+      wheelPivots.length = 0;
 
       if (loadedModel) {
         loadedModel.traverse((obj) => {
@@ -869,6 +1203,9 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
         });
       }
 
+      for (let i = 0; i < clonedLightMaterials.length; i++) {
+        clonedLightMaterials[i].dispose();
+      }
       for (let i = 0; i < smokePool.length; i++) {
         smokePool[i].material.dispose();
       }
@@ -912,6 +1249,12 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
     nightCallbackRef.current?.(next);
   };
 
+  const handleToggleDoors = () => {
+    const next = !doorsOpen;
+    setDoorsOpen(next);
+    doorsCallbackRef.current?.(next);
+  };
+
   const playOptionalAudio = () => {
     try {
       if (!audioRef.current) {
@@ -936,7 +1279,7 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
   const handleAccelUp = () => {
     const elapsed = performance.now() - pointerDownTimeRef.current;
     const isQuickTap = elapsed > 0 && elapsed < 300;
-    (accelStopRef.current as ((tap?: boolean) => void) | null)?.(isQuickTap);
+    accelStopRef.current?.(isQuickTap);
   };
 
   return (
@@ -1017,7 +1360,6 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
 
         {/* Snap Views + Faróis/Noturno + Acelerar */}
         <div className="flex flex-wrap items-center justify-center gap-2">
-          {/* 4 Snap Views */}
           <div
             className={`inline-flex items-center rounded-full border p-1 ${
               nightMode
@@ -1053,7 +1395,6 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
             })}
           </div>
 
-          {/* Faróis & Lanternas */}
           <button
             type="button"
             onClick={handleToggleLights}
@@ -1070,7 +1411,6 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
             <span>Faróis</span>
           </button>
 
-          {/* Modo Showroom Noturno */}
           <button
             type="button"
             onClick={handleToggleNight}
@@ -1082,11 +1422,32 @@ export function Hero3DView({ onNavigateTab }: Hero3DViewProps) {
                 : 'border-[#E4E7EC] bg-white text-[#111317] shadow-sm hover:border-[#111317]'
             }`}
           >
-            {nightMode ? <Sun className="h-3.5 w-3.5 text-[#FF6B00]" /> : <Moon className="h-3.5 w-3.5" />}
+            {nightMode ? (
+              <Sun className="h-3.5 w-3.5 text-[#FF6B00]" />
+            ) : (
+              <Moon className="h-3.5 w-3.5" />
+            )}
             <span>{nightMode ? 'Claro' : 'Noturno'}</span>
           </button>
 
-          {/* Botão ACELERAR */}
+          {hasDoors && (
+            <button
+              type="button"
+              onClick={handleToggleDoors}
+              aria-pressed={doorsOpen}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                doorsOpen
+                  ? 'border-[#FF6B00] bg-[#FF6B00]/15 text-[#FF6B00]'
+                  : nightMode
+                  ? 'border-white/15 bg-white/5 text-white/85 hover:border-white/30'
+                  : 'border-[#E4E7EC] bg-white text-[#111317] shadow-sm hover:border-[#FF6B00]'
+              }`}
+            >
+              <DoorOpen className="h-3.5 w-3.5" />
+              <span>{doorsOpen ? 'FECHAR PORTAS' : 'ABRIR PORTAS'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onPointerDown={handleAccelDown}

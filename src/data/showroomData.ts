@@ -330,13 +330,15 @@ export const CONTACT_INFO = {
   phoneHref: 'tel:+5521979985459',
   whatsappNumber: '5521979985459',
   email: 'atendimento@strongperformance.com.br',
-  instagramHandle: '@centroautomotivo_strong',
-  instagramUrl: 'https://www.instagram.com/centroautomotivo_strong/',
+  instagramHandle: '@strongperformance.rj',
+  instagramUrl: 'https://www.instagram.com/strongperformance.rj/',
   address:
     'Rua Costa Dória, 43 — Bancários, Ilha do Governador — Rio de Janeiro, RJ — CEP: 21910-170',
   hoursSummary: 'Segunda a Sexta: 08:00 às 18:00 | Sábado: 08:00 às 13:00',
-  wazeUrl: 'https://waze.com/ul?ll=-22.8080,-43.2160&navigate=yes',
-  googleMapsUrl: 'https://www.google.com/maps/dir/?api=1&destination=-22.8080,-43.2160',
+  wazeUrl:
+    'https://waze.com/ul?q=Rua%20Costa%20D%C3%B3ria%2C%2043%20-%20Banc%C3%A1rios%2C%20Ilha%20do%20Governador%2C%20Rio%20de%20Janeiro%20-%20RJ%2C%2021910-170&navigate=yes',
+  googleMapsUrl:
+    'https://www.google.com/maps/dir/?api=1&destination=Rua+Costa+D%C3%B3ria,+43+-+Banc%C3%A1rios,+Ilha+do+Governador,+Rio+de+Janeiro+-+RJ,+21910-170',
 };
 
 export interface OpenStatus {
