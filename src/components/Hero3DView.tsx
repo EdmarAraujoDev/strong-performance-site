@@ -6,11 +6,15 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
+  AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   DoorOpen,
   Flag,
   Flame,
   Lightbulb,
+  MessageCircle,
   Moon,
   Navigation,
   RotateCcw,
@@ -19,14 +23,22 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
-import { TabId } from '../data/showroomData';
+import { CONTACT_INFO, TabId } from '../data/showroomData';
 import {
-  CALIBRATION_GATES,
   createInitialTestDriveState,
   resetTestDriveState,
   stepTestDrivePhysics,
   TestDriveInput,
 } from '../three/testDrivePhysics';
+import {
+  CIRCUIT_CHECKPOINTS,
+  createAsphaltTexture,
+  createFinishLineTexture,
+  createTrackRibbonGeometry,
+  START_LINE,
+  TARGET_TIME_SECONDS,
+  TRACK_HALF_WIDTH,
+} from '../three/trackCircuit';
 import { useTiltSteering } from '../hooks/useTiltSteering';
 
 type SnapAngle = 'perfil' | 'frente' | 'traseira' | 'tresquartos';
@@ -75,26 +87,44 @@ function findWheelCamberAndToe(
   let bestToeDeg = 0;
   const DEG2RAD = Math.PI / 180;
 
-  // Busca em grade: camberZ [-12..+12] e toeY [-5..+5], passo 0.25°
-  for (let camberDeg = -12; camberDeg <= 12; camberDeg += 0.25) {
+  const evalAxis = (camberDeg: number, toeDeg: number) => {
     const cz = camberDeg * DEG2RAD;
+    const ty = toeDeg * DEG2RAD;
     const sinC = Math.sin(cz);
     const cosC = Math.cos(cz);
-    for (let toeDeg = -5; toeDeg <= 5; toeDeg += 0.25) {
-      const ty = toeDeg * DEG2RAD;
-      // (1, 0, 0) rotacionado por Euler(0, toeY, camberZ)
-      const ax = Math.cos(ty) * cosC;
-      const ay = sinC;
-      const az = -Math.sin(ty) * cosC;
+    // (1, 0, 0) rotacionado por Euler(0, toeY, camberZ) em ordem 'XYZ'
+    const ax = Math.cos(ty) * cosC;
+    const ay = sinC;
+    const az = -Math.sin(ty) * cosC;
 
-      let minDot = Infinity;
-      let maxDot = -Infinity;
-      for (let i = 0; i < pts.length; i += 3) {
-        const d = pts[i] * ax + pts[i + 1] * ay + pts[i + 2] * az;
-        if (d < minDot) minDot = d;
-        if (d > maxDot) maxDot = d;
+    let minDot = Infinity;
+    let maxDot = -Infinity;
+    for (let i = 0; i < pts.length; i += 3) {
+      const d = pts[i] * ax + pts[i + 1] * ay + pts[i + 2] * az;
+      if (d < minDot) minDot = d;
+      if (d > maxDot) maxDot = d;
+    }
+    return maxDot - minDot;
+  };
+
+  // Passo 1 (grosso, 1°): camberZ [-15..+15] e toeY [-45..+45] (pega rodas dianteiras esterçadas no .glb)
+  for (let camberDeg = -15; camberDeg <= 15; camberDeg += 1) {
+    for (let toeDeg = -45; toeDeg <= 45; toeDeg += 1) {
+      const span = evalAxis(camberDeg, toeDeg);
+      if (span < bestSpan) {
+        bestSpan = span;
+        bestCamberDeg = camberDeg;
+        bestToeDeg = toeDeg;
       }
-      const span = maxDot - minDot;
+    }
+  }
+
+  // Passo 2 (fino, 0.25°): refina ±1.5° ao redor do melhor eixo encontrado
+  const coarseCamber = bestCamberDeg;
+  const coarseToe = bestToeDeg;
+  for (let camberDeg = coarseCamber - 1.5; camberDeg <= coarseCamber + 1.5; camberDeg += 0.25) {
+    for (let toeDeg = coarseToe - 1.5; toeDeg <= coarseToe + 1.5; toeDeg += 0.25) {
+      const span = evalAxis(camberDeg, toeDeg);
       if (span < bestSpan) {
         bestSpan = span;
         bestCamberDeg = camberDeg;
@@ -336,6 +366,15 @@ export function Hero3DView({
   const [activeGateIndex, setActiveGateIndex] = useState<number>(0);
   const [gateFlashText, setGateFlashText] = useState<string | null>(null);
   const [finalTime, setFinalTime] = useState<number>(0);
+  const [finalOffTrackCount, setFinalOffTrackCount] = useState<number>(0);
+  const [couponCopied, setCouponCopied] = useState<boolean>(false);
+  const [discountUnlocked, setDiscountUnlocked] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('strong_discount_unlocked') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [bestTime, setBestTime] = useState<number | null>(() => {
     try {
       const saved = localStorage.getItem('strong_best_time');
@@ -368,6 +407,9 @@ export function Hero3DView({
   const speedHudRef = useRef<HTMLSpanElement | null>(null);
   const rpmBarHudRef = useRef<HTMLDivElement | null>(null);
   const arrowHudRef = useRef<HTMLDivElement | null>(null);
+  const countdownHudRef = useRef<HTMLDivElement | null>(null);
+  const countdownNumRef = useRef<HTMLSpanElement | null>(null);
+  const offTrackHudRef = useRef<HTMLDivElement | null>(null);
   const tdInputRef = useRef<TestDriveInput>({
     throttle: false,
     brake: false,
@@ -602,14 +644,14 @@ export function Hero3DView({
     let baseCamDist = width < 640 ? 6.6 : 5.3;
     let baseTargetY = 0.55;
 
-    // Pista minimalista & 5 Portais de Calibração (visíveis apenas em TEST_DRIVE / FINISHED)
+    // Pista Fechada Procedural + Pórtico Largada/Chegada + 4 Setores (visíveis apenas em TEST_DRIVE / FINISHED)
     const trackGroup = new THREE.Group();
     trackGroup.visible = false;
     scene.add(trackGroup);
 
     const gridTexLight = createTrackGridTexture(false);
     const gridTexDark = createTrackGridTexture(true);
-    const trackFloorGeo = new THREE.PlaneGeometry(110, 110);
+    const trackFloorGeo = new THREE.PlaneGeometry(340, 340);
     const trackFloorMat = new THREE.MeshBasicMaterial({
       map: gridTexLight,
       depthWrite: true,
@@ -619,52 +661,74 @@ export function Hero3DView({
     trackFloor.position.y = -0.002;
     trackGroup.add(trackFloor);
 
-    // 16 cones discretos no perímetro em 1 draw call (InstancedMesh)
-    const coneGeo = new THREE.CylinderGeometry(0.08, 0.22, 0.52, 8);
-    const coneMat = new THREE.MeshStandardMaterial({
-      color: 0xff6b00,
-      roughness: 0.45,
+    // Faixa de asfalto + zebras (#FF6B00 / branco) em 1 BufferGeometry
+    const asphaltTex = createAsphaltTexture();
+    const trackRibbonGeo = createTrackRibbonGeometry();
+    const trackRibbonMat = new THREE.MeshBasicMaterial({
+      map: asphaltTex,
+      side: THREE.DoubleSide,
     });
-    const coneCount = 16;
-    const conesInstanced = new THREE.InstancedMesh(coneGeo, coneMat, coneCount);
-    const dummyMatrix = new THREE.Matrix4();
-    for (let i = 0; i < coneCount; i++) {
-      const ang = (i / coneCount) * Math.PI * 2;
-      dummyMatrix.makeTranslation(Math.cos(ang) * 40, 0.26, Math.sin(ang) * 40);
-      conesInstanced.setMatrixAt(i, dummyMatrix);
-    }
-    conesInstanced.instanceMatrix.needsUpdate = true;
-    trackGroup.add(conesInstanced);
+    const trackRibbon = new THREE.Mesh(trackRibbonGeo, trackRibbonMat);
+    trackGroup.add(trackRibbon);
 
-    // 5 Portais Sequenciais
-    const gateRingGeo = new THREE.RingGeometry(2.6, 3.1, 24);
-    const gatePillarGeo = new THREE.BoxGeometry(0.24, 2.5, 0.24);
-    const gateArchGeo = new THREE.BoxGeometry(0.24, 0.24, 6.2);
+    // Linha quadriculada de Largada / Chegada + Pórtico minimalista
+    const finishTex = createFinishLineTexture();
+    const finishLineGeo = new THREE.PlaneGeometry(TRACK_HALF_WIDTH * 2, 1.9);
+    const finishLineMat = new THREE.MeshBasicMaterial({
+      map: finishTex,
+      transparent: true,
+    });
+    const finishLineMesh = new THREE.Mesh(finishLineGeo, finishLineMat);
+    finishLineMesh.rotation.x = -Math.PI / 2;
+    finishLineMesh.rotation.z = -START_LINE.heading;
+    finishLineMesh.position.set(START_LINE.x, 0.028, START_LINE.z);
+    trackGroup.add(finishLineMesh);
+
+    const gantryGroup = new THREE.Group();
+    gantryGroup.position.set(START_LINE.x, 0, START_LINE.z);
+    gantryGroup.rotation.y = START_LINE.heading;
+    const gantryPillarGeo = new THREE.BoxGeometry(0.32, 3.6, 0.32);
+    const gantryBarGeo = new THREE.BoxGeometry(TRACK_HALF_WIDTH * 2 + 0.8, 0.45, 0.36);
+    const gantryMat = new THREE.MeshBasicMaterial({ color: 0x111317 });
+    const gantryAccentMat = new THREE.MeshBasicMaterial({ color: 0xff6b00 });
+    const gPillarL = new THREE.Mesh(gantryPillarGeo, gantryMat);
+    gPillarL.position.set(TRACK_HALF_WIDTH + 0.2, 1.8, 0);
+    const gPillarR = new THREE.Mesh(gantryPillarGeo, gantryMat);
+    gPillarR.position.set(-(TRACK_HALF_WIDTH + 0.2), 1.8, 0);
+    const gTopBar = new THREE.Mesh(gantryBarGeo, gantryAccentMat);
+    gTopBar.position.set(0, 3.6, 0);
+    gantryGroup.add(gPillarL, gPillarR, gTopBar);
+    trackGroup.add(gantryGroup);
+
+    // 4 Setores Obrigatórios Sequenciais
+    const gateRingGeo = new THREE.RingGeometry(4.2, 4.9, 28);
+    const gatePillarGeo = new THREE.BoxGeometry(0.28, 3.0, 0.28);
+    const gateArchGeo = new THREE.BoxGeometry(TRACK_HALF_WIDTH * 2, 0.26, 0.28);
     const gateObjects: { group: THREE.Group; mat: THREE.MeshBasicMaterial }[] = [];
 
-    for (let i = 0; i < CALIBRATION_GATES.length; i++) {
-      const g = CALIBRATION_GATES[i];
+    for (let i = 0; i < CIRCUIT_CHECKPOINTS.length; i++) {
+      const cp = CIRCUIT_CHECKPOINTS[i];
       const gateGroup = new THREE.Group();
-      gateGroup.position.set(g.x, 0, g.z);
-      gateGroup.rotation.y = g.rotY;
+      gateGroup.position.set(cp.x, 0, cp.z);
+      gateGroup.rotation.y = cp.rotY;
 
       const mat = new THREE.MeshBasicMaterial({
         color: i === 0 ? 0xff6b00 : 0x94a3b8,
         transparent: true,
-        opacity: i === 0 ? 0.92 : 0.4,
+        opacity: i === 0 ? 0.92 : 0.38,
         side: THREE.DoubleSide,
       });
 
       const ring = new THREE.Mesh(gateRingGeo, mat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.015;
+      ring.position.y = 0.03;
 
       const pillarL = new THREE.Mesh(gatePillarGeo, mat);
-      pillarL.position.set(0, 1.25, 3.0);
+      pillarL.position.set(TRACK_HALF_WIDTH, 1.5, 0);
       const pillarR = new THREE.Mesh(gatePillarGeo, mat);
-      pillarR.position.set(0, 1.25, -3.0);
+      pillarR.position.set(-TRACK_HALF_WIDTH, 1.5, 0);
       const arch = new THREE.Mesh(gateArchGeo, mat);
-      arch.position.set(0, 2.5, 0);
+      arch.position.set(0, 3.0, 0);
 
       gateGroup.add(ring, pillarL, pillarR, arch);
       trackGroup.add(gateGroup);
@@ -677,6 +741,8 @@ export function Hero3DView({
     const chaseLookAt = new THREE.Vector3();
     let gateFlashTimer: number | null = null;
     let lastBrakingLightState = false;
+    let prevOffTrackState = false;
+    let lastVibrateAt = 0;
 
     let snapAnimating = false;
     const snapTargetPos = new THREE.Vector3();
@@ -850,14 +916,45 @@ export function Hero3DView({
         // Modo TEST_DRIVE ou FINISHED: física arcade leve + chase cam + HUD via DOM refs
         tdInputRef.current.analogSteer =
           steeringModeRef.current === 'tilt' ? tiltSteerRef.current : 0;
-        const { gatePassed, justFinished } = stepTestDrivePhysics(
-          tdState,
-          tdInputRef.current,
-          delta,
-          tdMode === 'FINISHED'
-        );
+        const { checkpointPassed, justFinished, enteredOffTrack } =
+          stepTestDrivePhysics(
+            tdState,
+            tdInputRef.current,
+            delta,
+            tdMode === 'FINISHED'
+          );
 
-        carRoot.position.set(tdState.x, 0, tdState.z);
+        // Contagem regressiva via DOM ref (3 -> 2 -> 1 -> VAI!)
+        if (countdownHudRef.current && countdownNumRef.current) {
+          if (tdState.countdownRemaining > 0 && tdMode === 'TEST_DRIVE') {
+            countdownHudRef.current.style.display = 'flex';
+            const sec = Math.ceil(tdState.countdownRemaining);
+            countdownNumRef.current.textContent = sec >= 1 ? `${sec}` : 'VAI!';
+          } else {
+            countdownHudRef.current.style.display = 'none';
+          }
+        }
+
+        // Aviso FORA DA PISTA via DOM ref (só altera quando booleano muda)
+        if (tdState.isOffTrack !== prevOffTrackState) {
+          prevOffTrackState = tdState.isOffTrack;
+          if (offTrackHudRef.current) {
+            offTrackHudRef.current.style.display = tdState.isOffTrack ? 'flex' : 'none';
+          }
+        }
+        if (enteredOffTrack && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          if (now - lastVibrateAt > 1500) {
+            lastVibrateAt = now;
+            navigator.vibrate(20);
+          }
+        }
+
+        const offTrackShake =
+          tdState.isOffTrack && Math.abs(tdState.speed) > 1.5
+            ? Math.sin(now * 0.08) * 0.012
+            : 0;
+
+        carRoot.position.set(tdState.x, offTrackShake * 0.5, tdState.z);
         carRoot.rotation.set(0, tdState.heading + tdState.driftSlip, 0);
         carVisual.rotation.set(tdState.bodyPitch, 0, tdState.bodyRoll);
         carRoot.updateMatrixWorld(true);
@@ -898,18 +995,22 @@ export function Hero3DView({
           }
         }
 
-        // Fumaça de pneus ao fazer drift ou arrancada forte
-        if (tdState.isDrifting || (tdInputRef.current.throttle && Math.abs(tdState.speed) < 6)) {
-          tireSpawnAccum += delta * (tdState.isDrifting ? 26 : 12);
+        // Fumaça/poeira nos pneus ao fazer drift, arrancada ou sair da pista
+        if (
+          tdState.isDrifting ||
+          (tdState.isOffTrack && Math.abs(tdState.speed) > 2) ||
+          (tdInputRef.current.throttle && tdState.countdownRemaining <= 0 && Math.abs(tdState.speed) < 6)
+        ) {
+          tireSpawnAccum += delta * (tdState.isDrifting ? 26 : 14);
           while (tireSpawnAccum >= 1) {
             tireSpawnAccum -= 1;
             spawnSmoke('tire');
           }
         }
 
-        // Pulso sutil no portal ativo
+        // Pulso sutil no setor ativo
         for (let i = 0; i < gateObjects.length; i++) {
-          if (i === tdState.nextGateIndex && tdMode === 'TEST_DRIVE') {
+          if (i === tdState.nextCheckpointIndex && tdMode === 'TEST_DRIVE') {
             const pulse = 1 + Math.sin(now * 0.006) * 0.04;
             gateObjects[i].group.scale.setScalar(pulse);
           } else {
@@ -923,7 +1024,7 @@ export function Hero3DView({
         const forwardZ = Math.cos(tdState.heading);
         chaseTargetPos.set(
           tdState.x - forwardX * 6.4,
-          Math.max(1.2, 2.35),
+          Math.max(1.2, 2.35 + offTrackShake),
           tdState.z - forwardZ * 6.4
         );
         camera.position.lerp(chaseTargetPos, camLerp);
@@ -939,6 +1040,8 @@ export function Hero3DView({
         // Atualiza HUD via DOM refs (ZERO setState a 60 FPS)
         if (timerHudRef.current) {
           timerHudRef.current.textContent = `${tdState.elapsedTime.toFixed(2)}s`;
+          timerHudRef.current.style.color =
+            tdState.elapsedTime <= TARGET_TIME_SECONDS ? '#16A34A' : '#FF6B00';
         }
         const kmh = Math.round(Math.abs(tdState.speed) * 6.9);
         if (speedHudRef.current) {
@@ -948,17 +1051,24 @@ export function Hero3DView({
           const rpmNorm = Math.min(1, Math.max(0.08, Math.abs(tdState.speed) / 26));
           rpmBarHudRef.current.style.transform = `scaleX(${rpmNorm.toFixed(3)})`;
         }
-        if (arrowHudRef.current && tdState.nextGateIndex < CALIBRATION_GATES.length) {
-          const targetGate = CALIBRATION_GATES[tdState.nextGateIndex];
-          const dx = targetGate.x - tdState.x;
-          const dz = targetGate.z - tdState.z;
+        if (arrowHudRef.current) {
+          const targetX =
+            tdState.nextCheckpointIndex < CIRCUIT_CHECKPOINTS.length
+              ? CIRCUIT_CHECKPOINTS[tdState.nextCheckpointIndex].x
+              : START_LINE.x;
+          const targetZ =
+            tdState.nextCheckpointIndex < CIRCUIT_CHECKPOINTS.length
+              ? CIRCUIT_CHECKPOINTS[tdState.nextCheckpointIndex].z
+              : START_LINE.z;
+          const dx = targetX - tdState.x;
+          const dz = targetZ - tdState.z;
           const worldAngle = Math.atan2(dx, dz);
           const relDeg = THREE.MathUtils.radToDeg(tdState.heading - worldAngle);
           arrowHudRef.current.style.transform = `rotate(${relDeg.toFixed(1)}deg)`;
         }
 
-        if (gatePassed) {
-          const gIdx = CALIBRATION_GATES.findIndex((g) => g.id === gatePassed.id);
+        if (checkpointPassed) {
+          const gIdx = CIRCUIT_CHECKPOINTS.findIndex((g) => g.id === checkpointPassed.id);
           if (gIdx >= 0 && gateObjects[gIdx]) {
             gateObjects[gIdx].mat.color.setHex(0x16a34a);
             gateObjects[gIdx].mat.opacity = 0.45;
@@ -967,8 +1077,12 @@ export function Hero3DView({
             gateObjects[gIdx + 1].mat.color.setHex(0xff6b00);
             gateObjects[gIdx + 1].mat.opacity = 0.92;
           }
-          setActiveGateIndex(tdState.nextGateIndex);
-          setGateFlashText(`✓ ${gatePassed.systemName} CALIBRADO`);
+          setActiveGateIndex(tdState.nextCheckpointIndex);
+          setGateFlashText(
+            tdState.nextCheckpointIndex >= CIRCUIT_CHECKPOINTS.length
+              ? `✓ ${checkpointPassed.systemName} • SIGA PARA A CHEGADA!`
+              : `✓ SETOR ${checkpointPassed.indexLabel} • ${checkpointPassed.systemName}`
+          );
           if (gateFlashTimer !== null) window.clearTimeout(gateFlashTimer);
           gateFlashTimer = window.setTimeout(() => {
             setGateFlashText(null);
@@ -977,10 +1091,16 @@ export function Hero3DView({
 
         if (justFinished) {
           tdMode = 'FINISHED';
+          if (offTrackHudRef.current) offTrackHudRef.current.style.display = 'none';
           const finalSec = Number(tdState.elapsedTime.toFixed(2));
           setFinalTime(finalSec);
+          setFinalOffTrackCount(tdState.offTrackCount);
           setGameMode('FINISHED');
           try {
+            if (finalSec <= TARGET_TIME_SECONDS) {
+              localStorage.setItem('strong_discount_unlocked', 'true');
+              setDiscountUnlocked(true);
+            }
             const prevBest = localStorage.getItem('strong_best_time');
             const prevVal = prevBest ? parseFloat(prevBest) : Infinity;
             if (finalSec < prevVal) {
@@ -1111,7 +1231,7 @@ export function Hero3DView({
       trackFloorMat.map = night ? gridTexDark : gridTexLight;
       trackFloorMat.needsUpdate = true;
       if (tdMode !== 'SHOWROOM') {
-        scene.fog = new THREE.Fog(night ? 0x0f1218 : 0xf7f8fa, 28, 56);
+        scene.fog = new THREE.Fog(night ? 0x0f1218 : 0xf7f8fa, 36, 92);
       }
       if (areLightsOn) {
         frontHaloMat.opacity = night ? 0.62 : 0.45;
@@ -1141,11 +1261,27 @@ export function Hero3DView({
       tdInputRef.current.drift = false;
     };
 
+    const placeCarAtStartLine = () => {
+      carRoot.position.set(tdState.x, 0, tdState.z);
+      carRoot.rotation.set(0, tdState.heading, 0);
+      carVisual.position.set(0, 0, 0);
+      carVisual.rotation.set(0, 0, 0);
+      carRoot.updateMatrixWorld(true);
+      shadowPlane.position.set(tdState.x, 0.005, tdState.z);
+      shadowPlane.rotation.y = tdState.heading;
+      const fx = Math.sin(tdState.heading);
+      const fz = Math.cos(tdState.heading);
+      camera.position.set(tdState.x - fx * 6.4, 2.35, tdState.z - fz * 6.4);
+      camera.lookAt(tdState.x + fx * 3.2, 0.75, tdState.z + fz * 3.2);
+    };
+
     startTestDriveRef.current = () => {
       tdMode = 'TEST_DRIVE';
       resetTestDriveState(tdState);
       resetInputFlags();
       resetGateVisuals();
+      prevOffTrackState = false;
+      if (offTrackHudRef.current) offTrackHudRef.current.style.display = 'none';
       doorTargetAngle = 0;
       doorCurrentAngle = 0;
       if (leftDoorPivot) leftDoorPivot.rotation.y = 0;
@@ -1154,9 +1290,11 @@ export function Hero3DView({
       controls.enabled = false;
       snapAnimating = false;
       trackGroup.visible = true;
-      scene.fog = new THREE.Fog(isNight ? 0x0f1218 : 0xf7f8fa, 28, 56);
+      scene.fog = new THREE.Fog(isNight ? 0x0f1218 : 0xf7f8fa, 36, 92);
+      placeCarAtStartLine();
       setActiveGateIndex(0);
       setGateFlashText(null);
+      setCouponCopied(false);
       setGameMode('TEST_DRIVE');
       onTestDriveModeChange?.(true);
       requestRender();
@@ -1167,18 +1305,15 @@ export function Hero3DView({
       resetTestDriveState(tdState);
       resetInputFlags();
       resetGateVisuals();
+      prevOffTrackState = false;
+      if (offTrackHudRef.current) offTrackHudRef.current.style.display = 'none';
       for (let i = 0; i < frontSteerGroups.length; i++) {
         frontSteerGroups[i].rotation.y = 0;
       }
-      carVisual.position.set(0, 0, 0);
-      carVisual.rotation.set(0, 0, 0);
-      carRoot.position.set(0, 0, 0);
-      carRoot.rotation.set(0, 0, 0);
-      carRoot.updateMatrixWorld(true);
-      shadowPlane.position.set(0, 0.005, 0);
-      shadowPlane.rotation.y = 0;
+      placeCarAtStartLine();
       setActiveGateIndex(0);
       setGateFlashText(null);
+      setCouponCopied(false);
       setGameMode('TEST_DRIVE');
       requestRender();
     };
@@ -1901,8 +2036,16 @@ export function Hero3DView({
       trackFloorMat.dispose();
       gridTexLight.dispose();
       gridTexDark.dispose();
-      coneGeo.dispose();
-      coneMat.dispose();
+      trackRibbonGeo.dispose();
+      trackRibbonMat.dispose();
+      asphaltTex.dispose();
+      finishLineGeo.dispose();
+      finishLineMat.dispose();
+      finishTex.dispose();
+      gantryPillarGeo.dispose();
+      gantryBarGeo.dispose();
+      gantryMat.dispose();
+      gantryAccentMat.dispose();
       gateRingGeo.dispose();
       gatePillarGeo.dispose();
       gateArchGeo.dispose();
@@ -2008,8 +2151,27 @@ export function Hero3DView({
   };
 
   const isDriving = gameMode !== 'SHOWROOM';
-  const currentGate =
-    CALIBRATION_GATES[Math.min(activeGateIndex, CALIBRATION_GATES.length - 1)];
+  const currentSectorLabel =
+    activeGateIndex < CIRCUIT_CHECKPOINTS.length
+      ? `${CIRCUIT_CHECKPOINTS[activeGateIndex].indexLabel} • ${CIRCUIT_CHECKPOINTS[activeGateIndex].systemName}`
+      : 'CHEGADA';
+  const wonDiscount = finalTime > 0 && finalTime <= TARGET_TIME_SECONDS;
+
+  const handleCopyCoupon = async () => {
+    try {
+      await navigator.clipboard.writeText('STRONG5');
+      setCouponCopied(true);
+      window.setTimeout(() => setCouponCopied(false), 2000);
+    } catch {
+      // Clipboard indisponível
+    }
+  };
+
+  const whatsappRewardUrl = `https://wa.me/${CONTACT_INFO.whatsappNumber}?text=${encodeURIComponent(
+    `Olá! Completei o Desafio da Pista no site da Strong Performance em ${finalTime.toFixed(
+      2
+    )}s e desbloqueei meu cupom de 5% OFF (STRONG5). Gostaria de agendar minha revisão!`
+  )}`;
 
   return (
     <section
@@ -2095,12 +2257,17 @@ export function Hero3DView({
                 }`}
               >
                 <div>
-                  <span className="block text-[9px] font-bold tracking-[0.1em] text-[#5C6470] uppercase">
-                    Tempo
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="block text-[9px] font-bold tracking-[0.1em] text-[#5C6470] uppercase">
+                      Tempo
+                    </span>
+                    <span className="rounded bg-[#FF6B00]/15 px-1.5 py-0.5 text-[9px] font-extrabold text-[#FF6B00] tabular-nums">
+                      META: {TARGET_TIME_SECONDS.toFixed(1)}s
+                    </span>
+                  </div>
                   <span
                     ref={timerHudRef}
-                    className="font-mono text-base sm:text-lg font-extrabold tabular-nums text-[#FF6B00]"
+                    className="font-mono text-base sm:text-lg font-extrabold tabular-nums text-[#16A34A]"
                   >
                     0.00s
                   </span>
@@ -2116,10 +2283,10 @@ export function Hero3DView({
                   </div>
                   <div>
                     <span className="block text-[9px] font-bold tracking-[0.1em] text-[#5C6470] uppercase">
-                      Portal {activeGateIndex + 1}/5
+                      Setor {Math.min(activeGateIndex + 1, CIRCUIT_CHECKPOINTS.length)}/{CIRCUIT_CHECKPOINTS.length}
                     </span>
                     <span className="text-xs font-extrabold tracking-[0.04em]">
-                      {currentGate.indexLabel} • {currentGate.systemName}
+                      {currentSectorLabel}
                     </span>
                   </div>
                 </div>
@@ -2190,6 +2357,33 @@ export function Hero3DView({
                   <span>SAIR</span>
                 </button>
               </div>
+            </div>
+
+            {/* Contagem Regressiva (3 -> 2 -> 1 -> VAI!) via DOM ref */}
+            <div
+              ref={countdownHudRef}
+              style={{ display: 'flex' }}
+              className="mx-auto flex-col items-center gap-1.5 rounded-2xl border border-[#FF6B00]/40 bg-[#111317]/95 px-7 py-4 text-center text-white shadow-xl"
+            >
+              <span
+                ref={countdownNumRef}
+                className="font-display text-4xl sm:text-5xl font-extrabold text-[#FF6B00]"
+              >
+                3
+              </span>
+              <span className="text-[11px] font-semibold tracking-[0.04em] text-white/90">
+                Fique no asfalto • Meta: ≤ {TARGET_TIME_SECONDS.toFixed(1)}s = 5% OFF
+              </span>
+            </div>
+
+            {/* Aviso FORA DA PISTA controlado via DOM ref (zero setState) */}
+            <div
+              ref={offTrackHudRef}
+              style={{ display: 'none' }}
+              className="mx-auto items-center gap-2 rounded-full bg-red-600 px-4 py-1.5 text-[11px] font-extrabold tracking-[0.06em] text-white shadow-lg"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span>FORA DA PISTA — VELOCIDADE REDUZIDA</span>
             </div>
 
             {/* Flash de Sistema Calibrado */}
@@ -2396,57 +2590,128 @@ export function Hero3DView({
                   : 'border-[#E4E7EC] bg-white/95 text-[#111317]'
               }`}
             >
-              <div className="flex items-center gap-2 text-xs font-extrabold tracking-[0.12em] text-[#FF6B00] uppercase">
+              <div className="flex items-center gap-2 text-xs font-extrabold tracking-[0.1em] text-[#FF6B00] uppercase">
                 <Trophy className="h-4 w-4" />
-                <span>Circuito Concluído</span>
+                <span>
+                  {wonDiscount
+                    ? 'VOLTA PERFEITA! VOCÊ GANHOU 5% OFF'
+                    : `QUASE LÁ! Faltaram +${(finalTime - TARGET_TIME_SECONDS).toFixed(2)}s`}
+                </span>
               </div>
+
+              {!wonDiscount && (
+                <p className="mt-1.5 text-xs text-[#5C6470]">
+                  {finalOffTrackCount > 0
+                    ? `Você saiu da pista ${finalOffTrackCount}x. Fique no asfalto para manter a velocidade máxima!`
+                    : `Faça as curvas limpas para baixar de ${TARGET_TIME_SECONDS.toFixed(1)}s e liberar 5% OFF.`}
+                </p>
+              )}
 
               <div className="mt-3 flex items-baseline justify-between">
                 <div>
-                  <span className="block text-[11px] text-[#5C6470]">Tempo Final</span>
-                  <span className="font-mono text-3xl font-extrabold text-[#FF6B00]">
+                  <span className="block text-[11px] text-[#5C6470]">
+                    Seu Tempo (Meta: {TARGET_TIME_SECONDS.toFixed(2)}s)
+                  </span>
+                  <span
+                    className={`font-mono text-3xl font-extrabold ${
+                      wonDiscount ? 'text-[#16A34A]' : 'text-[#FF6B00]'
+                    }`}
+                  >
                     {finalTime.toFixed(2)}s
                   </span>
                 </div>
-                {bestTime !== null && (
-                  <div className="text-right">
-                    <span className="block text-[11px] text-[#5C6470]">Recorde</span>
-                    <span className="font-mono text-lg font-bold">
-                      {bestTime.toFixed(2)}s
+                <div className="text-right">
+                  {bestTime !== null && (
+                    <>
+                      <span className="block text-[11px] text-[#5C6470]">Recorde</span>
+                      <span className="font-mono text-base font-bold">
+                        {bestTime.toFixed(2)}s
+                      </span>
+                    </>
+                  )}
+                  <span className="block text-[10px] text-[#5C6470]">
+                    Saídas de pista: {finalOffTrackCount}
+                  </span>
+                </div>
+              </div>
+
+              {wonDiscount && (
+                <div className="mt-4 flex items-center justify-between rounded-xl border border-[#FF6B00]/40 bg-[#FF6B00]/10 px-4 py-2.5">
+                  <div>
+                    <span className="block text-[10px] font-bold tracking-[0.08em] text-[#FF6B00] uppercase">
+                      Cupom Desbloqueado
+                    </span>
+                    <span className="font-mono text-lg font-extrabold tracking-[0.08em]">
+                      STRONG5
                     </span>
                   </div>
-                )}
-              </div>
-
-              <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl border border-[#E4E7EC]/60 p-3 text-xs">
-                {CALIBRATION_GATES.map((g) => (
-                  <div key={g.id} className="flex items-center gap-1.5 font-semibold">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
-                    <span>{g.systemName}</span>
-                  </div>
-                ))}
-              </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyCoupon}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#111317] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#FF6B00] transition-colors cursor-pointer"
+                  >
+                    {couponCopied ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Copiado!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copiar</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               <div className="mt-5 flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => onOpenBooking?.()}
-                  className="w-full rounded-xl bg-[#FF6B00] px-4 py-3 text-xs font-extrabold tracking-[0.06em] text-white hover:bg-[#e05e00] transition-colors cursor-pointer"
-                >
-                  AGENDAR REVISÃO
-                </button>
-                <div className="grid grid-cols-2 gap-2">
+                {wonDiscount ? (
+                  <a
+                    href={whatsappRewardUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-3 text-xs font-extrabold tracking-[0.06em] text-white hover:bg-[#15803D] transition-colors"
+                  >
+                    <MessageCircle className="h-4 w-4" />
+                    <span>RESGATAR 5% OFF NO WHATSAPP</span>
+                  </a>
+                ) : (
                   <button
                     type="button"
                     onClick={() => restartTestDriveRef.current?.()}
-                    className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
-                      nightMode
-                        ? 'border-white/20 hover:border-[#FF6B00]'
-                        : 'border-[#E4E7EC] hover:border-[#FF6B00]'
-                    }`}
+                    className="w-full rounded-xl bg-[#FF6B00] px-4 py-3 text-xs font-extrabold tracking-[0.06em] text-white hover:bg-[#e05e00] transition-colors cursor-pointer"
                   >
-                    CORRER NOVAMENTE
+                    TENTAR NOVAMENTE
                   </button>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  {wonDiscount ? (
+                    <button
+                      type="button"
+                      onClick={() => restartTestDriveRef.current?.()}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                        nightMode
+                          ? 'border-white/20 hover:border-[#FF6B00]'
+                          : 'border-[#E4E7EC] hover:border-[#FF6B00]'
+                      }`}
+                    >
+                      CORRER NOVAMENTE
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenBooking?.()}
+                      className={`rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                        nightMode
+                          ? 'border-white/20 hover:border-[#FF6B00]'
+                          : 'border-[#E4E7EC] hover:border-[#FF6B00]'
+                      }`}
+                    >
+                      AGENDAR REVISÃO
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => exitTestDriveRef.current?.()}
@@ -2460,6 +2725,12 @@ export function Hero3DView({
                   </button>
                 </div>
               </div>
+
+              {wonDiscount && (
+                <p className="mt-3 text-[10px] leading-snug text-[#5C6470]">
+                  *Desconto de 5% válido mediante agendamento pelo site e apresentação do cupom na recepção. Não cumulativo.
+                </p>
+              )}
             </div>
           </div>
         )}
@@ -2602,6 +2873,94 @@ export function Hero3DView({
               <Flag className="h-3.5 w-3.5 text-[#FF6B00] group-hover:text-white" />
               <span>TEST DRIVE</span>
             </button>
+          </div>
+
+          {/* Card/Banner Interativo de Desafio da Pista (5% OFF) */}
+          <div
+            className={`mt-1 w-full rounded-2xl border p-3.5 sm:p-4 transition-transform duration-200 hover:-translate-y-0.5 ${
+              nightMode
+                ? 'border-white/15 bg-[#141821]/95 text-white'
+                : 'border-[#E4E7EC] bg-white/95 text-[#111317] shadow-[0_6px_22px_rgba(17,19,23,0.06)]'
+            }`}
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF6B00] px-2.5 py-0.5 text-[10px] font-extrabold tracking-[0.08em] text-white uppercase animate-pulse">
+                    <Flag className="h-3 w-3" />
+                    <span>DESAFIO DA PISTA • 5% OFF</span>
+                  </span>
+                  {discountUnlocked && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenBooking?.()}
+                      className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-bold text-emerald-600 hover:bg-emerald-500/20 cursor-pointer"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      <span>5% OFF DESBLOQUEADO (STRONG5)</span>
+                    </button>
+                  )}
+                </div>
+
+                <p
+                  className={`mt-2 text-xs leading-relaxed ${
+                    nightMode ? 'text-white/80' : 'text-[#5C6470]'
+                  }`}
+                >
+                  Assuma o volante da BMW M4: complete a volta abaixo de{' '}
+                  <strong className={nightMode ? 'text-white' : 'text-[#111317]'}>
+                    {TARGET_TIME_SECONDS.toFixed(1)}s
+                  </strong>{' '}
+                  sem sair do asfalto e desbloqueie{' '}
+                  <strong className="text-[#FF6B00]">5% de desconto</strong> na sua revisão.
+                </p>
+
+                <div className="mt-2 flex flex-wrap gap-1.5 text-[10px] font-semibold">
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 ${
+                      nightMode
+                        ? 'border-white/15 bg-white/5 text-white/80'
+                        : 'border-[#E4E7EC] bg-[#F7F8FA] text-[#5C6470]'
+                    }`}
+                  >
+                    1 Volta Cronometrada
+                  </span>
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 ${
+                      nightMode
+                        ? 'border-white/15 bg-white/5 text-white/80'
+                        : 'border-[#E4E7EC] bg-[#F7F8FA] text-[#5C6470]'
+                    }`}
+                  >
+                    Sair da pista desacelera
+                  </span>
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 ${
+                      nightMode
+                        ? 'border-white/15 bg-white/5 text-white/80'
+                        : 'border-[#E4E7EC] bg-[#F7F8FA] text-[#5C6470]'
+                    }`}
+                  >
+                    Meta = 5% OFF
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  startTestDriveRef.current?.();
+                  if (isTouchDevice) {
+                    void enableTilt();
+                  }
+                }}
+                disabled={!isReady}
+                className="shrink-0 inline-flex items-center justify-center gap-2 rounded-xl bg-[#FF6B00] px-5 py-3 text-xs font-extrabold tracking-[0.06em] text-white shadow-[0_6px_18px_rgba(255,107,0,0.28)] transition-colors hover:bg-[#e05e00] disabled:opacity-50 cursor-pointer"
+              >
+                <Trophy className="h-4 w-4" />
+                <span>ACEITAR DESAFIO</span>
+              </button>
+            </div>
           </div>
 
           {/* Atalhos de Sistemas */}
